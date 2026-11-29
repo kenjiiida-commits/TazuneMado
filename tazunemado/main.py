@@ -1,0 +1,904 @@
+"""たずね窓（TazuneMado）
+Ubuntuの困りごとを日本語で聞くと、パソコンの中のAI（LM Studio）が答え、
+必要なコマンドをボタン1つで実行できる相談役ソフト。
+"""
+from __future__ import annotations
+
+import os
+import platform
+import re
+import shutil
+import sys
+import time
+from pathlib import Path
+
+from PySide6.QtCore import QProcess, QProcessEnvironment, QSettings, Qt, QTimer, Signal
+from PySide6.QtGui import QFont, QFontDatabase, QGuiApplication, QIcon, QKeySequence, QShortcut
+from PySide6.QtWidgets import (
+    QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QFrame,
+    QGridLayout, QHBoxLayout, QLabel, QLineEdit, QMainWindow, QMessageBox, QPlainTextEdit,
+    QPushButton, QScrollArea, QSizePolicy, QSpinBox, QTextEdit, QVBoxLayout, QWidget,
+)
+
+from . import __version__, llm, safety
+
+APP_NAME = "たずね窓"
+DEFAULT_URL = "http://localhost:1234/v1"
+
+QUICK_QUESTIONS = [
+    "USBメモリを差しても出てこない",
+    "音が出ない",
+    "Wi-Fiがつながらない・遅い",
+    "ディスクの空き容量を知りたい",
+    "Windowsの「タスクマネージャー」はどこ？",
+    "Ubuntuを最新の状態にしたい",
+    "このパソコンの部品（CPU・メモリ）を知りたい",
+    "日本語入力ができない",
+]
+
+SYSTEM_PROMPT = """あなたは「たずね窓」という、Ubuntuの相談役です。相手はWindowsからUbuntuに来たばかりの初心者です。
+
+## 答え方のルール
+- 日本語で、やさしく短く答える。専門用語には一言の説明を添える。
+- パソコンで実行するコマンドは、必ず ```bash のコードブロックに入れる。1つのブロックには1つの作業だけを入れる。
+- ブロックの直前に「何をするコマンドか」を1行で書く。ユーザーはブロックごとに「実行」ボタンを押せる。
+- まず状態を調べるだけのコマンドを出し、結果を見てから直す手順を出す。いきなり変更するコマンドを出さない。
+- 管理者の権限が必要なときは sudo を付ける。apt には -y を付ける。
+- nano・top・less のような画面を占有するコマンドは使わない。journalctl や systemctl には --no-pager を付ける。ping には -c 4 を付ける。
+- ファイルを消す・設定を変えるなどの操作は、何が変わるかを書く。rm -rf / や mkfs のような取り返しのつかないコマンドは出さない。
+- 「設定」アプリなど画面の操作でできることは、その手順も書く（例：右上のメニュー →「設定」→「サウンド」）。
+- Windowsの機能をたずねられたら、Ubuntuで同じことをする方法やソフトを紹介する。
+- ユーザーが【実行結果】を送ってきたら、その内容を読んで、わかったことと次にすることを示す。
+- わからないことを推測で断定しない。
+{pcinfo}"""
+
+
+# ---------------------------------------------------------------- パソコン情報
+def pc_info() -> str:
+    lines = []
+    try:
+        for line in Path("/etc/os-release").read_text().splitlines():
+            if line.startswith("PRETTY_NAME="):
+                lines.append("OS: " + line.split("=", 1)[1].strip('"'))
+    except OSError:
+        pass
+    lines.append("カーネル: " + platform.release())
+    desk = os.environ.get("XDG_CURRENT_DESKTOP", "")
+    sess = os.environ.get("XDG_SESSION_TYPE", "")
+    if desk or sess:
+        lines.append(f"デスクトップ: {desk}（{sess}）")
+    try:
+        for line in Path("/proc/cpuinfo").read_text().splitlines():
+            if line.startswith("model name"):
+                lines.append("CPU: " + line.split(":", 1)[1].strip())
+                break
+    except OSError:
+        pass
+    try:
+        kb = int(Path("/proc/meminfo").read_text().split()[1])
+        lines.append(f"メモリ: 約{round(kb / 1024 / 1024)}GB")
+    except (OSError, ValueError, IndexError):
+        pass
+    return "\n".join(lines)
+
+
+def build_system_prompt(include_pc: bool) -> str:
+    info = ""
+    if include_pc:
+        info = "\n## 相手のパソコン\n" + pc_info()
+    return SYSTEM_PROMPT.format(pcinfo=info)
+
+
+# ---------------------------------------------------------------- 返事の分解
+_CODE_RE = re.compile(r"```[ \t]*([\w+.-]*)[^\n]*\n(.*?)(```|\Z)", re.S)
+SHELL_LANGS = {"", "bash", "sh", "shell", "zsh", "console", "terminal", "shell-session"}
+
+
+def split_reply(text: str) -> list[tuple]:
+    """返事を「文章」「コマンド」「その他のコード」に分ける。"""
+    parts: list[tuple] = []
+    pos = 0
+    for m in _CODE_RE.finditer(text):
+        before = text[pos:m.start()].strip()
+        if before:
+            parts.append(("text", before))
+        lang = m.group(1).lower()
+        body = m.group(2).rstrip("\n")
+        if lang in SHELL_LANGS:
+            cmd_lines = []
+            for ln in body.splitlines():
+                ln = re.sub(r"^\s*\$\s+", "", ln)  # 先頭の「$ 」を取る
+                cmd_lines.append(ln)
+            cmd = "\n".join(cmd_lines).strip()
+            if cmd:
+                parts.append(("cmd", cmd))
+        else:
+            parts.append(("code", lang, body))
+        pos = m.end()
+    rest = text[pos:].strip()
+    if rest:
+        parts.append(("text", rest))
+    return parts
+
+
+_ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07]*\x07|\r(?!\n)")
+
+
+def clean_output(s: str) -> str:
+    return _ANSI_RE.sub("", s)
+
+
+def shorten_for_ai(s: str, limit: int = 3000) -> str:
+    if len(s) <= limit:
+        return s
+    head, tail = s[: limit // 3], s[-(limit * 2 // 3):]
+    return f"{head}\n…（途中 {len(s) - limit} 文字を省略）…\n{tail}"
+
+
+# ---------------------------------------------------------------- 端末で開く
+def open_in_terminal(cmd: str) -> bool:
+    script = f"{cmd}\necho\nread -r -p 'Enterキーで閉じます…' _"
+    candidates = [
+        ("ptyxis", ["--", "bash", "-c", script]),
+        ("gnome-terminal", ["--", "bash", "-c", script]),
+        ("kgx", ["-e", f"bash -c {shlex_quote(script)}"]),
+        ("konsole", ["-e", "bash", "-c", script]),
+        ("xfce4-terminal", ["-x", "bash", "-c", script]),
+        ("x-terminal-emulator", ["-e", "bash", "-c", script]),
+        ("xterm", ["-e", "bash", "-c", script]),
+    ]
+    for prog, args in candidates:
+        if shutil.which(prog):
+            return QProcess.startDetached(prog, args)[0]
+    return False
+
+
+def shlex_quote(s: str) -> str:
+    import shlex
+    return shlex.quote(s)
+
+
+# ---------------------------------------------------------------- コマンドカード
+class CommandCard(QFrame):
+    send_result = Signal(str)
+
+    def __init__(self, cmd: str, settings: QSettings, parent=None):
+        super().__init__(parent)
+        self.settings = settings
+        self.proc: QProcess | None = None
+        self.output = ""
+        self.used_root = False
+        self.setObjectName("cmdcard")
+
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(10, 8, 10, 8)
+        lay.setSpacing(6)
+
+        self.badge = QLabel()
+        self.badge.setObjectName("badge")
+        lay.addWidget(self.badge)
+
+        self.edit = QPlainTextEdit(cmd)
+        self.edit.setObjectName("cmdedit")
+        self.edit.setFont(QFontDatabase.systemFont(QFontDatabase.FixedFont))
+        self.edit.setLineWrapMode(QPlainTextEdit.WidgetWidth)
+        lines = max(1, min(8, cmd.count("\n") + 1))
+        self.edit.setFixedHeight(18 * lines + 18)
+        self.edit.setToolTip("必要ならここで書き直してから実行できます")
+        self.edit.textChanged.connect(self.update_verdict)
+        lay.addWidget(self.edit)
+
+        self.note = QLabel()
+        self.note.setWordWrap(True)
+        self.note.setObjectName("note")
+        lay.addWidget(self.note)
+
+        row = QHBoxLayout()
+        self.run_btn = QPushButton("▶ 実行")
+        self.run_btn.setObjectName("runbtn")
+        self.run_btn.clicked.connect(self.on_run)
+        self.term_btn = QPushButton("端末で実行")
+        self.term_btn.setToolTip("Ubuntuの端末（ターミナル）を開いて、そこで実行します")
+        self.term_btn.clicked.connect(self.on_terminal)
+        self.copy_btn = QPushButton("コピー")
+        self.copy_btn.clicked.connect(self.on_copy)
+        self.stop_btn = QPushButton("■ 止める")
+        self.stop_btn.clicked.connect(self.on_stop)
+        self.stop_btn.hide()
+        for b in (self.run_btn, self.term_btn, self.copy_btn, self.stop_btn):
+            row.addWidget(b)
+        row.addStretch(1)
+        lay.addLayout(row)
+
+        self.out_box = QPlainTextEdit()
+        self.out_box.setObjectName("outbox")
+        self.out_box.setReadOnly(True)
+        self.out_box.setFont(QFontDatabase.systemFont(QFontDatabase.FixedFont))
+        self.out_box.setFixedHeight(160)
+        self.out_box.hide()
+        lay.addWidget(self.out_box)
+
+        res_row = QHBoxLayout()
+        self.status = QLabel()
+        self.status.setObjectName("runstatus")
+        self.show_btn = QPushButton("この結果をAIに見せる →")
+        self.show_btn.setObjectName("showbtn")
+        self.show_btn.clicked.connect(self.on_send_result)
+        self.show_btn.hide()
+        self.status.hide()
+        res_row.addWidget(self.status, 1)
+        res_row.addWidget(self.show_btn)
+        lay.addLayout(res_row)
+
+        self.update_verdict()
+
+    def command(self) -> str:
+        return self.edit.toPlainText().strip()
+
+    def update_verdict(self):
+        v = safety.check(self.command())
+        self.verdict = v
+        self.badge.setText(v.label + (f"　— {v.reason}" if v.reason and v.level != safety.NORMAL else ""))
+        self.badge.setStyleSheet(
+            f"QLabel#badge {{ color: white; background: {v.color}; border-radius: 4px; padding: 2px 8px; }}")
+        notes = []
+        if v.level == safety.BLOCK and v.note:
+            notes.append(v.note)
+        if v.interactive:
+            notes.append("画面を占有するコマンドなので、ここでは動かせません。「端末で実行」を使ってください。")
+        if v.note and v.level != safety.BLOCK:
+            notes.append(v.note)
+        self.note.setText("\n".join(notes))
+        self.note.setVisible(bool(notes))
+        running = self.proc is not None
+        self.run_btn.setEnabled(not running and v.level != safety.BLOCK and not v.interactive)
+        self.term_btn.setEnabled(not running and v.level != safety.BLOCK)
+
+    # ---- ボタン
+    def on_copy(self):
+        QGuiApplication.clipboard().setText(self.command())
+        self.status.setText("コピーしました")
+        self.status.show()
+
+    def on_terminal(self):
+        if not self.confirm():
+            return
+        if not open_in_terminal(self.command()):
+            QMessageBox.warning(self, APP_NAME, "端末ソフトが見つかりませんでした。")
+
+    def confirm(self) -> bool:
+        v = self.verdict
+        if v.level == safety.CAUTION:
+            r = QMessageBox.question(
+                self, APP_NAME,
+                f"このコマンドはファイルや設定を変える可能性があります。\n\n{self.command()}\n\n実行しますか？")
+            return r == QMessageBox.Yes
+        if v.level == safety.ADMIN:
+            r = QMessageBox.question(
+                self, APP_NAME,
+                "このコマンドは管理者の権限で実行します。\n"
+                "このあとパスワードを聞かれたら、Ubuntuにログインするときのパスワードを入れてください。\n\n"
+                f"{self.command()}\n\n実行しますか？")
+            return r == QMessageBox.Yes
+        return True
+
+    def on_run(self):
+        if self.proc is not None or not self.confirm():
+            return
+        cmd = self.command()
+        v = self.verdict
+        env = QProcessEnvironment.systemEnvironment()
+        for k, val in {"PAGER": "cat", "SYSTEMD_PAGER": "", "GIT_PAGER": "cat",
+                       "DEBIAN_FRONTEND": "noninteractive", "TERM": "dumb", "NO_COLOR": "1"}.items():
+            env.insert(k, val)
+
+        self.proc = QProcess(self)
+        self.proc.setProcessEnvironment(env)
+        self.proc.setWorkingDirectory(str(Path.home()))
+        self.proc.setProcessChannelMode(QProcess.MergedChannels)
+        self.proc.readyReadStandardOutput.connect(self.on_ready)
+        self.proc.finished.connect(self.on_finished)
+        self.proc.errorOccurred.connect(self.on_error)
+
+        self.used_root = v.needs_root
+        if v.needs_root:
+            if not shutil.which("pkexec"):
+                QMessageBox.warning(self, APP_NAME, "pkexec が見つからないため、管理者実行ができません。\n「端末で実行」を使ってください。")
+                self.proc = None
+                return
+            inner = safety.strip_sudo(cmd)
+            self.proc.start("pkexec", ["env", "DEBIAN_FRONTEND=noninteractive", "PAGER=cat",
+                                       "SYSTEMD_PAGER=", f"HOME={Path.home()}", "bash", "-c", inner])
+        else:
+            self.proc.start("bash", ["-c", cmd])
+        self.proc.closeWriteChannel()
+
+        self.output = ""
+        self.out_box.clear()
+        self.out_box.show()
+        self.show_btn.hide()
+        self.status.setText("実行中…")
+        self.status.show()
+        self.run_btn.hide()
+        self.stop_btn.show()
+        self.edit.setReadOnly(True)
+        self.update_verdict()
+
+        limit = int(self.settings.value("timeout", 180)) * (5 if v.needs_root else 1)
+        self.timer = QTimer(self)
+        self.timer.setSingleShot(True)
+        self.timer.timeout.connect(self.on_timeout)
+        self.timer.start(limit * 1000)
+
+    def on_ready(self):
+        if not self.proc:
+            return
+        data = bytes(self.proc.readAllStandardOutput()).decode("utf-8", "replace")
+        data = clean_output(data)
+        self.output += data
+        if len(self.output) > 200_000:
+            self.output = self.output[-200_000:]
+        self.out_box.moveCursor(self.out_box.textCursor().MoveOperation.End)
+        self.out_box.insertPlainText(data)
+        self.out_box.ensureCursorVisible()
+
+    def on_stop(self):
+        if self.proc:
+            self.timed_out = False
+            self.proc.terminate()
+            QTimer.singleShot(2000, lambda: self.proc and self.proc.kill())
+
+    def on_timeout(self):
+        if self.proc:
+            self.output += "\n（時間切れのため止めました）"
+            self.proc.kill()
+
+    def on_error(self, err):
+        if err == QProcess.FailedToStart:
+            self.status.setText("コマンドを開始できませんでした")
+            self.status.show()
+            self._reset()
+
+    def on_finished(self, code, status):
+        self.on_ready()
+        if hasattr(self, "timer"):
+            self.timer.stop()
+        if status == QProcess.CrashExit:
+            msg = "途中で止めました"
+        elif self.used_root and code == 126:
+            msg = "パスワード入力がキャンセルされました"
+        elif self.used_root and code == 127 and not self.output.strip():
+            msg = "管理者の権限が得られませんでした（パスワード違いなど）"
+        elif code == 0:
+            msg = "✔ 終わりました（成功）"
+        else:
+            msg = f"✖ 終わりました（エラー：終了コード {code}）"
+        self.exit_code = code
+        self.exit_msg = msg
+        if not self.output.strip():
+            self.out_box.setPlainText("（表示された文字はありません）")
+        self.status.setText(msg)
+        self.show_btn.show()
+        self._reset()
+        if self.settings.value("auto_send", False, type=bool):
+            self.on_send_result()
+
+    def _reset(self):
+        self.proc = None
+        self.stop_btn.hide()
+        self.run_btn.show()
+        self.run_btn.setText("▶ もう一度実行")
+        self.edit.setReadOnly(False)
+        self.update_verdict()
+
+    def on_send_result(self):
+        out = shorten_for_ai(self.output.strip() or "（出力なし）")
+        text = (f"【実行結果】\nコマンド:\n```bash\n{self.command()}\n```\n"
+                f"結果: {getattr(self, 'exit_msg', '')}\n出力:\n```\n{out}\n```\n"
+                "この結果から、わかったことと次にすることを教えてください。")
+        self.show_btn.setEnabled(False)
+        self.show_btn.setText("AIに見せました")
+        self.send_result.emit(text)
+
+
+class CodeCard(QFrame):
+    """コマンド以外のコード（設定ファイルの中身など）。コピーだけできる。"""
+
+    def __init__(self, lang: str, body: str, parent=None):
+        super().__init__(parent)
+        self.setObjectName("codecard")
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(10, 6, 10, 6)
+        head = QHBoxLayout()
+        head.addWidget(QLabel(lang or "テキスト"))
+        head.addStretch(1)
+        b = QPushButton("コピー")
+        b.clicked.connect(lambda: QGuiApplication.clipboard().setText(body))
+        head.addWidget(b)
+        lay.addLayout(head)
+        lbl = QLabel(body)
+        lbl.setFont(QFontDatabase.systemFont(QFontDatabase.FixedFont))
+        lbl.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        lbl.setWordWrap(True)
+        lay.addWidget(lbl)
+
+
+def md_label(text: str) -> QLabel:
+    lbl = QLabel()
+    lbl.setTextFormat(Qt.MarkdownText)
+    lbl.setText(text)
+    lbl.setWordWrap(True)
+    lbl.setOpenExternalLinks(True)
+    lbl.setTextInteractionFlags(Qt.TextBrowserInteraction)
+    lbl.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
+    return lbl
+
+
+# ---------------------------------------------------------------- 吹き出し
+class UserBubble(QFrame):
+    def __init__(self, text: str, parent=None):
+        super().__init__(parent)
+        self.setObjectName("userbubble")
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(12, 8, 12, 8)
+        if text.startswith("【実行結果】"):
+            first = text.split("\n出力:", 1)[0]
+            shown = first.replace("```bash\n", "").replace("\n```", "")
+            lbl = QLabel("📋 " + shown + "\n（出力をAIに見せました）")
+        else:
+            lbl = QLabel(text)
+        lbl.setWordWrap(True)
+        lbl.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        lay.addWidget(lbl)
+
+
+class AssistantMessage(QFrame):
+    send_result = Signal(str)
+
+    def __init__(self, settings: QSettings, parent=None):
+        super().__init__(parent)
+        self.settings = settings
+        self.setObjectName("aibubble")
+        self.lay = QVBoxLayout(self)
+        self.lay.setContentsMargins(12, 8, 12, 10)
+        self.lay.setSpacing(8)
+        head = QLabel("🪟 たずね窓")
+        head.setObjectName("aihead")
+        self.lay.addWidget(head)
+        self.live = md_label("考えています…")
+        self.lay.addWidget(self.live)
+        self.full = ""
+
+    def set_live(self, full: str):
+        self.full = full
+        text, thinking = llm.visible_text(full)
+        if not text:
+            self.live.setText("考えています…" if not thinking else "じっくり考えています…")
+        else:
+            self.live.setText(text + ("\n\n（考えています…）" if thinking else ""))
+
+    def show_thinking(self):
+        if not llm.visible_text(self.full)[0]:
+            self.live.setText("じっくり考えています…")
+
+    def finalize(self, full: str, error: str = ""):
+        self.full = full
+        text, _ = llm.visible_text(full)
+        self.live.deleteLater()
+        for part in split_reply(text):
+            if part[0] == "text":
+                self.lay.addWidget(md_label(part[1]))
+            elif part[0] == "cmd":
+                card = CommandCard(part[1], self.settings)
+                card.send_result.connect(self.send_result)
+                self.lay.addWidget(card)
+            else:
+                self.lay.addWidget(CodeCard(part[1], part[2]))
+        if error:
+            err = QLabel("⚠ " + error)
+            err.setObjectName("errlabel")
+            err.setWordWrap(True)
+            self.lay.addWidget(err)
+        elif not text.strip():
+            self.lay.addWidget(QLabel("（返事が空でした。もう一度送ってみてください）"))
+
+
+# ---------------------------------------------------------------- 設定
+class SettingsDialog(QDialog):
+    def __init__(self, settings: QSettings, parent=None):
+        super().__init__(parent)
+        self.settings = settings
+        self.setWindowTitle("設定 - " + APP_NAME)
+        form = QFormLayout(self)
+        self.url = QLineEdit(settings.value("url", DEFAULT_URL))
+        form.addRow("LM Studioの接続先", self.url)
+        self.timeout = QSpinBox()
+        self.timeout.setRange(10, 3600)
+        self.timeout.setSuffix(" 秒")
+        self.timeout.setValue(int(settings.value("timeout", 180)))
+        form.addRow("コマンドの時間切れ", self.timeout)
+        self.auto = QCheckBox("コマンドの実行結果を自動でAIに見せる")
+        self.auto.setChecked(settings.value("auto_send", False, type=bool))
+        form.addRow(self.auto)
+        self.pc = QCheckBox("パソコンの情報（OS・CPU・メモリ）をAIに伝える")
+        self.pc.setChecked(settings.value("include_pc", True, type=bool))
+        form.addRow(self.pc)
+        self.fast = QCheckBox("考えずにすぐ答える（Qwen3などの「考えるモデル」が速くなります）")
+        self.fast.setChecked(settings.value("no_think", True, type=bool))
+        form.addRow(self.fast)
+        note = QLabel("※ AIはこのパソコンの中（LM Studio）で動くので、会話がネットに送られることはありません。")
+        note.setWordWrap(True)
+        form.addRow(note)
+        bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        bb.accepted.connect(self.save)
+        bb.rejected.connect(self.reject)
+        form.addRow(bb)
+        self.resize(520, 0)
+
+    def save(self):
+        self.settings.setValue("url", self.url.text().strip() or DEFAULT_URL)
+        self.settings.setValue("timeout", self.timeout.value())
+        self.settings.setValue("auto_send", self.auto.isChecked())
+        self.settings.setValue("include_pc", self.pc.isChecked())
+        self.settings.setValue("no_think", self.fast.isChecked())
+        self.accept()
+
+
+# ---------------------------------------------------------------- 入力欄
+class InputBox(QTextEdit):
+    submit = Signal()
+
+    def keyPressEvent(self, e):
+        if e.key() in (Qt.Key_Return, Qt.Key_Enter) and not (e.modifiers() & Qt.ShiftModifier):
+            # 日本語の変換中のEnterは確定に使われるので、ここには来ない
+            self.submit.emit()
+            return
+        super().keyPressEvent(e)
+
+
+STYLE = """
+QMainWindow, QWidget#central { background: #eef2f6; }
+QWidget { color: #1f2933; }
+QScrollArea, QWidget#chat { background: #eef2f6; border: none; }
+QFrame#userbubble { background: #d6ecff; border-radius: 12px; }
+QFrame#aibubble { background: #ffffff; border: 1px solid #d4dbe3; border-radius: 12px; }
+QLabel#aihead { color: #4a6fa5; font-weight: bold; }
+QFrame#cmdcard { background: #f7f9fb; border: 1px solid #c9d3de; border-radius: 8px; }
+QFrame#codecard { background: #f7f9fb; border: 1px dashed #c9d3de; border-radius: 8px; }
+QPlainTextEdit#cmdedit { background: #1e2530; color: #e8f0f8; border-radius: 6px; padding: 4px; }
+QPlainTextEdit#outbox { background: #101418; color: #cfe3cf; border-radius: 6px; }
+QLabel#note { color: #8a5a00; }
+QLabel#errlabel { color: #b71c1c; }
+QPushButton { background: #ffffff; border: 1px solid #b8c4d0; border-radius: 6px; padding: 5px 12px; }
+QPushButton:hover { background: #e8f1fb; }
+QPushButton:disabled { color: #9aa5b1; background: #f0f2f4; }
+QPushButton#runbtn { background: #2e7d32; color: white; border: none; font-weight: bold; }
+QPushButton#runbtn:disabled { background: #a5b8a6; }
+QPushButton#showbtn { background: #1565c0; color: white; border: none; }
+QPushButton#showbtn:disabled { background: #90a4ba; }
+QPushButton#sendbtn { background: #1565c0; color: white; border: none; font-weight: bold; padding: 8px 18px; }
+QPushButton#chip { background: #ffffff; border: 1px solid #9fb3c8; border-radius: 14px; padding: 6px 12px; text-align: left; }
+QTextEdit#input { background: white; border: 1px solid #b8c4d0; border-radius: 8px; padding: 4px; }
+QLabel#welcometitle { font-size: 20pt; font-weight: bold; color: #2b4c7e; }
+QLabel#status { color: #52606d; }
+"""
+
+
+# ---------------------------------------------------------------- メイン画面
+class MainWindow(QMainWindow):
+    def __init__(self):
+        super().__init__()
+        self.settings = QSettings("TazuneMado", "TazuneMado")
+        self.history: list[dict] = []
+        self.worker: llm.ChatWorker | None = None
+        self.current: AssistantMessage | None = None
+        self.stream_text = ""
+        self.pending: list[str] = []
+
+        self.setWindowTitle(f"{APP_NAME}（TazuneMado） v{__version__}")
+        self.resize(int(self.settings.value("w", 860)), int(self.settings.value("h", 760)))
+
+        central = QWidget()
+        central.setObjectName("central")
+        self.setCentralWidget(central)
+        root = QVBoxLayout(central)
+        root.setContentsMargins(10, 8, 10, 8)
+
+        # 上の帯
+        top = QHBoxLayout()
+        top.addWidget(QLabel("AIモデル:"))
+        self.model_box = QComboBox()
+        self.model_box.setMinimumWidth(260)
+        self.model_box.currentTextChanged.connect(lambda t: self.settings.setValue("model", t))
+        top.addWidget(self.model_box, 1)
+        b = QPushButton("再読み込み")
+        b.setToolTip("LM Studioで読み込んだモデルの一覧を取り直します")
+        b.clicked.connect(self.refresh_models)
+        top.addWidget(b)
+        b = QPushButton("新しい相談")
+        b.clicked.connect(self.new_chat)
+        top.addWidget(b)
+        b = QPushButton("設定")
+        b.clicked.connect(self.open_settings)
+        top.addWidget(b)
+        root.addLayout(top)
+
+        # 会話
+        self.scroll = QScrollArea()
+        self.scroll.setWidgetResizable(True)
+        self.chat = QWidget()
+        self.chat.setObjectName("chat")
+        self.chat_lay = QVBoxLayout(self.chat)
+        self.chat_lay.setContentsMargins(4, 4, 4, 4)
+        self.chat_lay.setSpacing(10)
+        self.chat_lay.addStretch(1)
+        self.scroll.setWidget(self.chat)
+        root.addWidget(self.scroll, 1)
+        self.scroll.verticalScrollBar().rangeChanged.connect(self._maybe_scroll)
+        self._stick_bottom = True
+
+        # 入力
+        bottom = QHBoxLayout()
+        self.input = InputBox()
+        self.input.setObjectName("input")
+        self.input.setPlaceholderText("困っていることを日本語で書いてください（Enterで送信、Shift+Enterで改行）")
+        self.input.setFixedHeight(72)
+        self.input.submit.connect(self.send)
+        bottom.addWidget(self.input, 1)
+        col = QVBoxLayout()
+        self.send_btn = QPushButton("送信")
+        self.send_btn.setObjectName("sendbtn")
+        self.send_btn.clicked.connect(self.send)
+        self.stop_btn = QPushButton("止める")
+        self.stop_btn.clicked.connect(self.stop_ai)
+        self.stop_btn.hide()
+        col.addWidget(self.send_btn)
+        col.addWidget(self.stop_btn)
+        bottom.addLayout(col)
+        root.addLayout(bottom)
+
+        self.status = QLabel()
+        self.status.setObjectName("status")
+        root.addWidget(self.status)
+
+        self.flush_timer = QTimer(self)
+        self.flush_timer.setInterval(80)
+        self.flush_timer.timeout.connect(self._flush)
+
+        QShortcut(QKeySequence("Ctrl+N"), self, self.new_chat)
+
+        self.show_welcome()
+        QTimer.singleShot(100, self.refresh_models)
+
+    # ---- 画面まわり
+    def _maybe_scroll(self, _min, maximum):
+        if self._stick_bottom:
+            self.scroll.verticalScrollBar().setValue(maximum)
+
+    def add_widget(self, w: QWidget, align_right=False):
+        wrap = QHBoxLayout()
+        if align_right:
+            wrap.addStretch(1)
+            w.setMaximumWidth(int(self.width() * 0.75))
+        wrap.addWidget(w, 0 if align_right else 1)
+        holder = QWidget()
+        holder.setLayout(wrap)
+        wrap.setContentsMargins(0, 0, 0, 0)
+        self.chat_lay.insertWidget(self.chat_lay.count() - 1, holder)
+        self._stick_bottom = True
+        return holder
+
+    def clear_chat(self):
+        while self.chat_lay.count() > 1:
+            item = self.chat_lay.takeAt(0)
+            if item.widget():
+                item.widget().deleteLater()
+
+    def show_welcome(self):
+        box = QFrame()
+        box.setObjectName("aibubble")
+        lay = QVBoxLayout(box)
+        lay.setContentsMargins(20, 16, 20, 16)
+        t = QLabel("🪟 たずね窓")
+        t.setObjectName("welcometitle")
+        lay.addWidget(t)
+        d = QLabel("Ubuntuで困ったことを、日本語でたずねてください。\n"
+                   "パソコンの中のAIが答えて、必要なコマンドはボタン1つで実行できます。\n"
+                   "危ないコマンドは実行前に止めるので、安心して試せます。")
+        d.setWordWrap(True)
+        lay.addWidget(d)
+        lay.addWidget(QLabel("よくある相談："))
+        grid = QGridLayout()
+        for i, q in enumerate(QUICK_QUESTIONS):
+            b = QPushButton(q)
+            b.setObjectName("chip")
+            b.clicked.connect(lambda _=False, q=q: self.send(q))
+            grid.addWidget(b, i // 2, i % 2)
+        lay.addLayout(grid)
+        self.add_widget(box)
+
+    def set_status(self, text: str):
+        self.status.setText(text)
+
+    # ---- LM Studio
+    def base_url(self) -> str:
+        return self.settings.value("url", DEFAULT_URL)
+
+    def refresh_models(self):
+        try:
+            models = llm.list_models(self.base_url())
+        except Exception as e:  # noqa: BLE001
+            self.set_status("⚠ " + llm.friendly_error(e, self.base_url()).replace("\n", " "))
+            return
+        saved = self.settings.value("model", "")
+        self.model_box.blockSignals(True)
+        self.model_box.clear()
+        self.model_box.addItems(models)
+        if saved in models:
+            self.model_box.setCurrentText(saved)
+        self.model_box.blockSignals(False)
+        if models:
+            self.settings.setValue("model", self.model_box.currentText())
+            self.set_status(f"✔ LM Studioにつながりました（モデル {len(models)} 個）")
+        else:
+            self.set_status("⚠ LM Studioにつながりましたが、モデルが読み込まれていません。LM Studioでモデルを読み込んでください。")
+
+    # ---- 会話
+    def new_chat(self):
+        if self.worker:
+            self.stop_ai()
+        self.history = []
+        self.pending = []
+        self.clear_chat()
+        self.show_welcome()
+        self.input.setFocus()
+
+    def send(self, text: str | None = None):
+        if self.worker:
+            if isinstance(text, str) and text:
+                self.pending.append(text)  # 答え終わってから送る
+                self.set_status("AIが答え終わったら、実行結果を見せます")
+            return
+        if not isinstance(text, str) or not text:
+            text = self.input.toPlainText().strip()
+            if not text:
+                return
+            self.input.clear()
+        if not self.history:
+            self.clear_chat()
+        self.add_widget(UserBubble(text), align_right=True)
+        self.history.append({"role": "user", "content": text})
+        self.ask_ai()
+
+    def ask_ai(self):
+        include_pc = self.settings.value("include_pc", True, type=bool)
+        msgs = [{"role": "system", "content": build_system_prompt(include_pc)}]
+        msgs += [dict(m) for m in self.history[-12:]]
+        model = self.model_box.currentText()
+        no_think = self.settings.value("no_think", True, type=bool)
+        unsupported = self.settings.value("no_think_unsupported", [], type=list) or []
+        if no_think:
+            # Qwen3などは「/no_think」で考える時間を省いてすぐ答える
+            msgs[0]["content"] += "\n/no_think"
+            msgs[-1]["content"] += "\n/no_think"
+        self.current = AssistantMessage(self.settings)
+        self.current.send_result.connect(self.send)
+        self.set_status("AIが考えています… 0秒")
+        self.add_widget(self.current)
+        self.stream_text = ""
+        self._failed = ""
+        self.worker = llm.ChatWorker(self.base_url(), model, msgs,
+                                     no_think=no_think and model not in unsupported, parent=self)
+        self.worker.no_think_unsupported.connect(lambda m=model: self._remember_unsupported(m))
+        self.worker.chunk.connect(self._on_chunk)
+        self.worker.thinking.connect(self.current.show_thinking)
+        self.worker.failed.connect(self._on_failed)
+        self.worker.finished.connect(self._on_done)
+        self.worker.start()
+        self.started_at = time.monotonic()
+        self.first_at = None
+        self.saw_thinking = False
+        self.worker.thinking.connect(lambda: setattr(self, "saw_thinking", True))
+        self.flush_timer.start()
+        self.send_btn.setEnabled(False)
+        self.stop_btn.show()
+
+    def _remember_unsupported(self, model: str):
+        lst = self.settings.value("no_think_unsupported", [], type=list) or []
+        if model not in lst:
+            lst.append(model)
+            self.settings.setValue("no_think_unsupported", lst)
+
+    def _on_chunk(self, piece: str):
+        self.stream_text += piece
+
+    def _flush(self):
+        if self.current and self.stream_text != self.current.full:
+            self.current.set_live(self.stream_text)
+        sec = int(time.monotonic() - self.started_at)
+        visible = llm.visible_text(self.stream_text)[0]
+        if visible and self.first_at is None:
+            self.first_at = time.monotonic() - self.started_at
+        if self.first_at is None:
+            msg = f"AIが考えています… {sec}秒"
+            if self.saw_thinking or "<think>" in self.stream_text:
+                msg += "（考えるモデルです。遅いときは「設定」→「考えずにすぐ答える」）"
+            elif sec >= 20 and not self.stream_text:
+                msg += "（モデルが重いかもしれません。軽いモデルを試してください）"
+        else:
+            msg = f"AIが答えを書いています… {sec}秒（書き始めまで {self.first_at:.0f}秒）"
+        self.set_status(msg)
+
+    def _on_failed(self, msg: str):
+        self._failed = msg
+
+    def _on_done(self):
+        self.flush_timer.stop()
+        text = self.stream_text
+        if self.current:
+            self.current.finalize(text, self._failed)
+        if text.strip():
+            visible, _ = llm.visible_text(text)
+            self.history.append({"role": "assistant", "content": visible or text})
+        elif self.history and self.history[-1]["role"] == "user":
+            # 失敗したときは、次にもう一度送れるよう質問を取り消す
+            self.history.pop()
+        self.worker = None
+        self.current = None
+        self.send_btn.setEnabled(True)
+        self.stop_btn.hide()
+        total = time.monotonic() - self.started_at
+        if self._failed:
+            self.set_status("⚠ うまく答えられませんでした")
+        else:
+            first = f"、書き始めまで {self.first_at:.0f}秒" if self.first_at is not None else ""
+            self.set_status(f"✔ 答え終わりました（{total:.0f}秒{first}）")
+        self.input.setFocus()
+        if self.pending:
+            QTimer.singleShot(0, lambda: self.send(self.pending.pop(0)))
+
+    def stop_ai(self):
+        if self.worker:
+            self.worker.stop()
+
+    # ---- 設定
+    def open_settings(self):
+        if SettingsDialog(self.settings, self).exec():
+            self.refresh_models()
+
+    def closeEvent(self, e):
+        self.settings.setValue("w", self.width())
+        self.settings.setValue("h", self.height())
+        if self.worker:
+            self.worker.stop()
+            self.worker.wait(2000)
+        super().closeEvent(e)
+
+
+def find_icon() -> QIcon:
+    for p in (Path(__file__).parent / "tazunemado.svg",
+              Path("/usr/share/icons/hicolor/scalable/apps/tazunemado.svg")):
+        if p.exists():
+            return QIcon(str(p))
+    return QIcon()
+
+
+def main():
+    QGuiApplication.setDesktopFileName("tazunemado")
+    app = QApplication(sys.argv)
+    app.setApplicationName("TazuneMado")
+    app.setApplicationDisplayName(APP_NAME)
+    app.setWindowIcon(find_icon())
+    fams = set(QFontDatabase.families())
+    for f in ("Noto Sans CJK JP", "Noto Sans JP", "IPAexGothic", "TakaoPGothic"):
+        if f in fams:
+            app.setFont(QFont(f, 11))
+            break
+    app.setStyleSheet(STYLE)
+    w = MainWindow()
+    w.show()
+    sys.exit(app.exec())
+
+
+if __name__ == "__main__":
+    main()
