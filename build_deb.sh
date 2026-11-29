@@ -53,6 +53,7 @@ Description: Ubuntu helper that answers in Japanese with a local AI
  commands can be run with one button.
  The AI can be set up with one button using Canonical's official
  gemma4 inference snap, or LM Studio can be used instead.
+ Screenshots of error messages can be pasted so the AI can read them.
  Each command is checked before running: dangerous commands are blocked,
  and commands needing administrator rights ask for the password via pkexec.
  Conversations never leave the computer.

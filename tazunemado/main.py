@@ -12,10 +12,10 @@ import sys
 import time
 from pathlib import Path
 
-from PySide6.QtCore import QProcess, QProcessEnvironment, QSettings, Qt, QThread, QTimer, Signal
-from PySide6.QtGui import QFont, QFontDatabase, QGuiApplication, QIcon, QKeySequence, QShortcut
+from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QProcess, QProcessEnvironment, QSettings, Qt, QThread, QTimer, Signal
+from PySide6.QtGui import QFont, QFontDatabase, QGuiApplication, QIcon, QImage, QKeySequence, QPixmap, QShortcut
 from PySide6.QtWidgets import (
-    QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QFrame,
+    QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QFrame,
     QGridLayout, QHBoxLayout, QLabel, QLineEdit, QMainWindow, QMessageBox, QPlainTextEdit,
     QProgressBar, QPushButton, QScrollArea, QSizePolicy, QSpinBox, QTextEdit, QVBoxLayout, QWidget,
 )
@@ -49,6 +49,7 @@ SYSTEM_PROMPT = """あなたは「たずね窓」という、Ubuntuの相談役�
 - 「設定」アプリなど画面の操作でできることは、その手順も書く（例：右上のメニュー →「設定」→「サウンド」）。
 - Windowsの機能をたずねられたら、Ubuntuで同じことをする方法やソフトを紹介する。
 - ユーザーが【実行結果】を送ってきたら、その内容を読んで、わかったことと次にすることを示す。
+- 画像（画面の写真）が送られてきたら、写っているエラー文や設定の内容を読み取って、何が起きているかを説明してから答える。
 - わからないことを推測で断定しない。
 {pcinfo}"""
 
@@ -133,6 +134,54 @@ def shorten_for_ai(s: str, limit: int = 3000) -> str:
         return s
     head, tail = s[: limit // 3], s[-(limit * 2 // 3):]
     return f"{head}\n…（途中 {len(s) - limit} 文字を省略）…\n{tail}"
+
+
+# ---------------------------------------------------------------- 画像
+IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif")
+
+
+def image_to_data_url(img: QImage, max_side: int = 1280) -> str:
+    """AIに送るために、大きすぎる画像を縮めてJPEGにする（速さのため）。"""
+    if max(img.width(), img.height()) > max_side:
+        img = img.scaled(max_side, max_side, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+    if img.hasAlphaChannel():
+        img = img.convertToFormat(QImage.Format_RGB888)
+    data = QByteArray()
+    buf = QBuffer(data)
+    buf.open(QIODevice.WriteOnly)
+    img.save(buf, "JPEG", 85)
+    return "data:image/jpeg;base64," + bytes(data.toBase64()).decode("ascii")
+
+
+def data_url_to_pixmap(url: str) -> QPixmap:
+    pm = QPixmap()
+    pm.loadFromData(QByteArray.fromBase64(url.split(",", 1)[1].encode("ascii")))
+    return pm
+
+
+def build_api_messages(history: list[dict]) -> list[dict]:
+    """履歴をAIに送る形にする。画像は最後の1枚だけ送り、古い画像は「画像あり」の文字にする（速さのため）。"""
+    last_img = max((i for i, m in enumerate(history) if m.get("image")), default=-1)
+    out = []
+    for i, m in enumerate(history):
+        text = m["content"]
+        if m.get("image") and i == last_img:
+            out.append({"role": m["role"], "content": [
+                {"type": "text", "text": text},
+                {"type": "image_url", "image_url": {"url": m["image"]}},
+            ]})
+        else:
+            if m.get("image"):
+                text += "\n（このとき画面の画像も見せました）"
+            out.append({"role": m["role"], "content": text})
+    return out
+
+
+def add_to_last_text(msg: dict, extra: str):
+    if isinstance(msg["content"], list):
+        msg["content"][0]["text"] += extra
+    else:
+        msg["content"] += extra
 
 
 # ---------------------------------------------------------------- 端末で開く
@@ -436,11 +485,16 @@ def md_label(text: str) -> QLabel:
 
 # ---------------------------------------------------------------- 吹き出し
 class UserBubble(QFrame):
-    def __init__(self, text: str, parent=None):
+    def __init__(self, text: str, image: str = "", parent=None):
         super().__init__(parent)
         self.setObjectName("userbubble")
         lay = QVBoxLayout(self)
         lay.setContentsMargins(12, 8, 12, 8)
+        if image:
+            pic = QLabel()
+            pm = data_url_to_pixmap(image)
+            pic.setPixmap(pm.scaled(320, 220, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+            lay.addWidget(pic)
         if text.startswith("【実行結果】"):
             first = text.split("\n出力:", 1)[0]
             shown = first.replace("```bash\n", "").replace("\n```", "")
@@ -726,6 +780,32 @@ class SettingsDialog(QDialog):
 # ---------------------------------------------------------------- 入力欄
 class InputBox(QTextEdit):
     submit = Signal()
+    image_given = Signal(QImage)
+
+    @staticmethod
+    def _image_from(source) -> QImage | None:
+        if source.hasImage():
+            img = QImage(source.imageData())
+            if not img.isNull():
+                return img
+        if source.hasUrls():
+            for u in source.urls():
+                path = u.toLocalFile()
+                if path.lower().endswith(IMAGE_EXTS):
+                    img = QImage(path)
+                    if not img.isNull():
+                        return img
+        return None
+
+    def canInsertFromMimeData(self, source):
+        return self._image_from(source) is not None or super().canInsertFromMimeData(source)
+
+    def insertFromMimeData(self, source):
+        img = self._image_from(source)
+        if img is not None:
+            self.image_given.emit(img)  # 画像は文字として入れず、添付にする
+            return
+        super().insertFromMimeData(source)
 
     def keyPressEvent(self, e):
         if e.key() in (Qt.Key_Return, Qt.Key_Enter) and not (e.modifiers() & Qt.ShiftModifier):
@@ -821,12 +901,28 @@ class MainWindow(QMainWindow):
         self._stick_bottom = True
 
         # 入力
+        # 添付した画像の表示
+        self.attach_box = QFrame()
+        self.attach_box.setObjectName("cmdcard")
+        ab = QHBoxLayout(self.attach_box)
+        ab.setContentsMargins(8, 4, 8, 4)
+        self.attach_pic = QLabel()
+        ab.addWidget(self.attach_pic)
+        ab.addWidget(QLabel("この画像もAIに見せます"), 1)
+        rm = QPushButton("✕ 外す")
+        rm.clicked.connect(self.clear_attachment)
+        ab.addWidget(rm)
+        self.attach_box.hide()
+        root.addWidget(self.attach_box)
+        self.attachment = ""
+
         bottom = QHBoxLayout()
         self.input = InputBox()
         self.input.setObjectName("input")
-        self.input.setPlaceholderText("困っていることを日本語で書いてください（Enterで送信、Shift+Enterで改行）")
+        self.input.setPlaceholderText("困っていることを書いてください（Enterで送信）。画面の写真は PrtScで撮って Ctrl+V で貼れます")
         self.input.setFixedHeight(72)
         self.input.submit.connect(self.send)
+        self.input.image_given.connect(self.set_attachment)
         bottom.addWidget(self.input, 1)
         col = QVBoxLayout()
         self.send_btn = QPushButton("送信")
@@ -835,7 +931,11 @@ class MainWindow(QMainWindow):
         self.stop_btn = QPushButton("止める")
         self.stop_btn.clicked.connect(self.stop_ai)
         self.stop_btn.hide()
+        self.img_btn = QPushButton("📎 画像")
+        self.img_btn.setToolTip("エラー画面などの画像をAIに見せます")
+        self.img_btn.clicked.connect(self.pick_image)
         col.addWidget(self.send_btn)
+        col.addWidget(self.img_btn)
         col.addWidget(self.stop_btn)
         bottom.addLayout(col)
         root.addLayout(bottom)
@@ -970,6 +1070,7 @@ class MainWindow(QMainWindow):
             self.stop_ai()
         self.history = []
         self.pending = []
+        self.clear_attachment()
         self.clear_chat()
         self.show_welcome()
         self.input.setFocus()
@@ -980,10 +1081,14 @@ class MainWindow(QMainWindow):
                 self.pending.append(text)  # 答え終わってから送る
                 self.set_status("AIが答え終わったら、実行結果を見せます")
             return
+        image = ""
         if not isinstance(text, str) or not text:
             text = self.input.toPlainText().strip()
-            if not text:
+            image = self.attachment
+            if not text and not image:
                 return
+            if not text:
+                text = "この画面について教えてください。何が起きていて、どうすればいいですか？"
             self.input.clear()
         if self.active is None:
             self.input.setPlainText(text)
@@ -992,21 +1097,50 @@ class MainWindow(QMainWindow):
             return
         if not self.history:
             self.clear_chat()
-        self.add_widget(UserBubble(text), align_right=True)
-        self.history.append({"role": "user", "content": text})
+        self.add_widget(UserBubble(text, image), align_right=True)
+        entry = {"role": "user", "content": text}
+        if image:
+            entry["image"] = image
+            self.clear_attachment()
+        self.history.append(entry)
         self.ask_ai()
+
+    # ---- 画像の添付
+    def set_attachment(self, img: QImage):
+        self.attachment = image_to_data_url(img)
+        pm = QPixmap.fromImage(img).scaled(120, 60, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+        self.attach_pic.setPixmap(pm)
+        self.attach_box.show()
+        self.input.setFocus()
+
+    def clear_attachment(self):
+        self.attachment = ""
+        self.attach_box.hide()
+
+    def pick_image(self):
+        start = str(Path.home() / "ピクチャ")
+        if not Path(start).exists():
+            start = str(Path.home())
+        path, _ = QFileDialog.getOpenFileName(self, "AIに見せる画像を選ぶ", start,
+                                              "画像 (*.png *.jpg *.jpeg *.webp *.bmp *.gif)")
+        if path:
+            img = QImage(path)
+            if img.isNull():
+                QMessageBox.warning(self, APP_NAME, "この画像は開けませんでした。")
+            else:
+                self.set_attachment(img)
 
     def ask_ai(self):
         include_pc = self.settings.value("include_pc", True, type=bool)
         msgs = [{"role": "system", "content": build_system_prompt(include_pc)}]
-        msgs += [dict(m) for m in self.history[-12:]]
+        msgs += build_api_messages(self.history[-12:])
         model = self.model_box.currentText()
         no_think = self.settings.value("no_think", True, type=bool)
         unsupported = self.settings.value("no_think_unsupported", [], type=list) or []
         if no_think:
             # Qwen3などは「/no_think」で考える時間を省いてすぐ答える
             msgs[0]["content"] += "\n/no_think"
-            msgs[-1]["content"] += "\n/no_think"
+            add_to_last_text(msgs[-1], "\n/no_think")
         self.current = AssistantMessage(self.settings)
         self.current.send_result.connect(self.send)
         self.set_status("AIが考えています… 0秒")

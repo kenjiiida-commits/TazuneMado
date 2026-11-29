@@ -12,13 +12,33 @@ from PySide6.QtCore import QThread, Signal
 _OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
+VISION_ERROR = ("このAIモデルは画像を読めないようです。\n"
+                "画像を読めるモデル（例：Gemma 4 E4B）に切り替えるか、画像を外して文章で相談してください。")
+
+
+def http_body(err: urllib.error.HTTPError) -> str:
+    """エラー本文は1回しか読めないので、読んだものを覚えておく。"""
+    if not hasattr(err, "_tazune_body"):
+        try:
+            err._tazune_body = err.read().decode("utf-8", "replace")[:500]
+        except Exception:  # noqa: BLE001
+            err._tazune_body = ""
+    return err._tazune_body
+
+
+def is_vision_error(err: Exception) -> bool:
+    if not isinstance(err, urllib.error.HTTPError):
+        return False
+    body = http_body(err).lower()
+    return any(w in body for w in ("image", "vision", "multimodal", "mmproj", "画像"))
+
+
 def friendly_error(err: Exception, base_url: str) -> str:
     text = str(err)
     if isinstance(err, urllib.error.HTTPError):
-        try:
-            body = err.read().decode("utf-8", "replace")[:300]
-        except Exception:
-            body = ""
+        body = http_body(err)
+        if is_vision_error(err):
+            return VISION_ERROR
         if err.code == 404:
             return ("LM Studioにつながりましたが、モデルが見つかりません。\n"
                     "LM Studioでモデルを読み込んで（Load）から、もう一度送ってください。")
@@ -84,7 +104,7 @@ class ChatWorker(QThread):
                 return
             except urllib.error.HTTPError as e:
                 # 「考えない」指示に対応していないモデルは 400 を返すので、指示なしでやり直す
-                if e.code not in (400, 422):
+                if e.code not in (400, 422) or is_vision_error(e):
                     self.failed.emit(friendly_error(e, self.base_url))
                     return
                 self.no_think_unsupported.emit()
