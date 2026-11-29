@@ -23,6 +23,9 @@ def friendly_error(err: Exception, base_url: str) -> str:
             return ("LM Studioにつながりましたが、モデルが見つかりません。\n"
                     "LM Studioでモデルを読み込んで（Load）から、もう一度送ってください。")
         return f"LM Studioがエラーを返しました（{err.code}）。\n{body}"
+    if ("Connection refused" in text or "Errno 111" in text) and ":1234" not in base_url:
+        return ("AIにつながりません。パソコンを起動したばかりなら、少し待ってから「再読み込み」を押してください。"
+                f"（接続先：{base_url}）")
     if "Connection refused" in text or "Errno 111" in text:
         return ("LM Studioにつながりません。\n"
                 "LM Studioの「Developer（開発者）」画面で「Start Server」を押して、"

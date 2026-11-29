@@ -12,15 +12,15 @@ import sys
 import time
 from pathlib import Path
 
-from PySide6.QtCore import QProcess, QProcessEnvironment, QSettings, Qt, QTimer, Signal
+from PySide6.QtCore import QProcess, QProcessEnvironment, QSettings, Qt, QThread, QTimer, Signal
 from PySide6.QtGui import QFont, QFontDatabase, QGuiApplication, QIcon, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QFrame,
     QGridLayout, QHBoxLayout, QLabel, QLineEdit, QMainWindow, QMessageBox, QPlainTextEdit,
-    QPushButton, QScrollArea, QSizePolicy, QSpinBox, QTextEdit, QVBoxLayout, QWidget,
+    QProgressBar, QPushButton, QScrollArea, QSizePolicy, QSpinBox, QTextEdit, QVBoxLayout, QWidget,
 )
 
-from . import __version__, llm, safety
+from . import __version__, backends, llm, safety
 
 APP_NAME = "たずね窓"
 DEFAULT_URL = "http://localhost:1234/v1"
@@ -503,6 +503,168 @@ class AssistantMessage(QFrame):
             self.lay.addWidget(QLabel("（返事が空でした。もう一度送ってみてください）"))
 
 
+# ---------------------------------------------------------------- AIを探す
+class FindWorker(QThread):
+    found = Signal(object)  # backends.Found か None
+
+    def __init__(self, mode: str, custom_url: str, parent=None):
+        super().__init__(parent)
+        self.mode, self.custom_url = mode, custom_url
+
+    def run(self):
+        self.found.emit(backends.find(self.mode, self.custom_url))
+
+
+# ---------------------------------------------------------------- AIを準備する
+class SetupDialog(QDialog):
+    ready = Signal(object)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("AIを準備する - " + APP_NAME)
+        self.proc: QProcess | None = None
+        self.finder: FindWorker | None = None
+        self.wait_count = 0
+        lay = QVBoxLayout(self)
+        title = QLabel("Ubuntu公式のAI「Gemma 4」をこのパソコンに入れます")
+        title.setStyleSheet("font-size: 14pt; font-weight: bold; color: #2b4c7e;")
+        lay.addWidget(title)
+        free = backends.disk_free_gb()
+        info = QLabel(
+            "Ubuntuを作っているCanonical社が配布している、AIモデル入りのsnapです。\n"
+            "ボタンを押してパスワードを入れるだけで、AIが入って自動でつながります。\n\n"
+            "・ダウンロードは約6GBです。回線によっては20分以上かかります\n"
+            "・途中で画面を閉じても、インストールは裏で続きます\n"
+            f"・いまの空き容量：約{free:.0f}GB")
+        info.setWordWrap(True)
+        lay.addWidget(info)
+        if free < 12:
+            warn = QLabel("⚠ 空き容量が少なめです。12GB以上空けてからをおすすめします。")
+            warn.setStyleSheet("color: #b71c1c;")
+            lay.addWidget(warn)
+        self.state = QLabel("")
+        self.state.setWordWrap(True)
+        lay.addWidget(self.state)
+        self.bar = QProgressBar()
+        self.bar.setRange(0, 0)
+        self.bar.hide()
+        lay.addWidget(self.bar)
+        self.log = QPlainTextEdit()
+        self.log.setReadOnly(True)
+        self.log.setFixedHeight(110)
+        self.log.setObjectName("outbox")
+        self.log.setFont(QFontDatabase.systemFont(QFontDatabase.FixedFont))
+        self.log.hide()
+        lay.addWidget(self.log)
+        row = QHBoxLayout()
+        row.addStretch(1)
+        self.start_btn = QPushButton("準備を始める")
+        self.start_btn.setObjectName("sendbtn")
+        self.start_btn.clicked.connect(self.start)
+        self.close_btn = QPushButton("閉じる")
+        self.close_btn.clicked.connect(self.reject)
+        row.addWidget(self.start_btn)
+        row.addWidget(self.close_btn)
+        lay.addLayout(row)
+        self.poll = QTimer(self)
+        self.poll.setInterval(3000)
+        self.poll.timeout.connect(self.on_poll)
+        self.started_at = 0.0
+        self.resize(560, 0)
+        if not shutil.which("snap"):
+            self.state.setText("⚠ このパソコンには snap がありません。Ubuntu以外のOSでは使えません。")
+            self.start_btn.setEnabled(False)
+        elif backends.snap_installed():
+            self.state.setText("✔ Ubuntu公式AIはもう入っています。「準備を始める」で起動を確かめます。")
+
+    def start(self):
+        self.start_btn.setEnabled(False)
+        self.bar.show()
+        self.started_at = time.monotonic()
+        if backends.snap_installed():
+            self.wait_for_server()
+            return
+        if not shutil.which("pkexec"):
+            self.fail("pkexec がないため、ここからは入れられません。端末で「sudo snap install gemma4」を実行してください。")
+            return
+        self.state.setText("パスワードを入れてください。そのあとダウンロードが始まります…")
+        self.log.show()
+        self.proc = QProcess(self)
+        self.proc.setProcessChannelMode(QProcess.MergedChannels)
+        self.proc.readyReadStandardOutput.connect(self.on_output)
+        self.proc.finished.connect(self.on_installed)
+        self.proc.start("pkexec", ["snap", "install", backends.SNAP_NAME])
+        self.poll.start()
+
+    def on_output(self):
+        data = clean_output(bytes(self.proc.readAllStandardOutput()).decode("utf-8", "replace"))
+        if data.strip():
+            self.log.appendPlainText(data.strip())
+
+    def elapsed(self) -> str:
+        sec = int(time.monotonic() - self.started_at)
+        return f"{sec // 60}分{sec % 60:02d}秒"
+
+    def on_poll(self):
+        if self.proc is not None:
+            line = backends.snap_progress_line()
+            self.state.setText(f"インストール中…（{self.elapsed()}）\n{line}" if line
+                               else f"インストール中…（{self.elapsed()}）")
+        else:
+            self.check_server()
+
+    def on_installed(self, code, _status):
+        self.on_output()
+        self.proc = None
+        self.poll.stop()
+        if code == 126:
+            self.fail("パスワード入力がキャンセルされました。")
+        elif code != 0:
+            self.fail(f"インストールに失敗しました（終了コード {code}）。下の表示を確認してください。")
+        else:
+            self.log.appendPlainText("インストールが終わりました。")
+            self.wait_for_server()
+
+    def wait_for_server(self):
+        self.wait_count = 0
+        self.state.setText("AIを起動しています…（はじめは数分かかることがあります）")
+        self.poll.start()
+        self.check_server()
+
+    def check_server(self):
+        if self.finder is not None:
+            return
+        self.wait_count += 1
+        if self.wait_count > 200:  # 約10分
+            self.poll.stop()
+            self.fail("AIの起動を確かめられませんでした。パソコンを再起動してから、もう一度お試しください。")
+            return
+        self.state.setText(f"AIを起動しています…（{self.elapsed()}）")
+        self.finder = FindWorker(backends.SNAP, "", self)
+        self.finder.found.connect(self.on_found)
+        self.finder.start()
+
+    def on_found(self, found):
+        self.finder = None
+        if found is None or not found.models:
+            return
+        self.poll.stop()
+        self.bar.hide()
+        self.state.setText(f"✔ 準備ができました！（AIモデル：{found.models[0]}）\nさっそく相談してみてください。")
+        self.close_btn.setText("使い始める")
+        self.ready.emit(found)
+
+    def fail(self, msg: str):
+        self.bar.hide()
+        self.state.setText("⚠ " + msg)
+        self.start_btn.setEnabled(True)
+        self.start_btn.setText("もう一度試す")
+
+    def reject(self):
+        self.poll.stop()
+        super().reject()
+
+
 # ---------------------------------------------------------------- 設定
 class SettingsDialog(QDialog):
     def __init__(self, settings: QSettings, parent=None):
@@ -510,8 +672,24 @@ class SettingsDialog(QDialog):
         self.settings = settings
         self.setWindowTitle("設定 - " + APP_NAME)
         form = QFormLayout(self)
-        self.url = QLineEdit(settings.value("url", DEFAULT_URL))
-        form.addRow("LM Studioの接続先", self.url)
+        self.backend = QComboBox()
+        for key, label in ((backends.AUTO, "自動で見つける（おすすめ）"),
+                           (backends.SNAP, "Ubuntu公式AI（gemma4）"),
+                           (backends.LMSTUDIO, "LM Studio"),
+                           (backends.CUSTOM, "接続先を手で入力する")):
+            self.backend.addItem(label, key)
+        idx = self.backend.findData(settings.value("backend", backends.AUTO))
+        self.backend.setCurrentIndex(max(0, idx))
+        form.addRow("AIの接続先", self.backend)
+        self.url = QLineEdit(settings.value("custom_url", DEFAULT_URL))
+        self.url.setPlaceholderText("例：http://localhost:1234/v1")
+        form.addRow("手入力の接続先", self.url)
+        self.backend.currentIndexChanged.connect(
+            lambda: self.url.setEnabled(self.backend.currentData() == backends.CUSTOM))
+        self.url.setEnabled(self.backend.currentData() == backends.CUSTOM)
+        setup = QPushButton("Ubuntu公式AIを準備する…")
+        setup.clicked.connect(lambda: (self.reject(), parent.open_setup()))
+        form.addRow("", setup)
         self.timeout = QSpinBox()
         self.timeout.setRange(10, 3600)
         self.timeout.setSuffix(" 秒")
@@ -526,7 +704,7 @@ class SettingsDialog(QDialog):
         self.fast = QCheckBox("考えずにすぐ答える（Qwen3などの「考えるモデル」が速くなります）")
         self.fast.setChecked(settings.value("no_think", True, type=bool))
         form.addRow(self.fast)
-        note = QLabel("※ AIはこのパソコンの中（LM Studio）で動くので、会話がネットに送られることはありません。")
+        note = QLabel("※ AIはこのパソコンの中で動くので、会話がネットに送られることはありません。")
         note.setWordWrap(True)
         form.addRow(note)
         bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
@@ -536,7 +714,8 @@ class SettingsDialog(QDialog):
         self.resize(520, 0)
 
     def save(self):
-        self.settings.setValue("url", self.url.text().strip() or DEFAULT_URL)
+        self.settings.setValue("backend", self.backend.currentData())
+        self.settings.setValue("custom_url", self.url.text().strip() or DEFAULT_URL)
         self.settings.setValue("timeout", self.timeout.value())
         self.settings.setValue("auto_send", self.auto.isChecked())
         self.settings.setValue("include_pc", self.pc.isChecked())
@@ -577,6 +756,7 @@ QPushButton#runbtn:disabled { background: #a5b8a6; }
 QPushButton#showbtn { background: #1565c0; color: white; border: none; }
 QPushButton#showbtn:disabled { background: #90a4ba; }
 QPushButton#sendbtn { background: #1565c0; color: white; border: none; font-weight: bold; padding: 8px 18px; }
+QPushButton#sendbtn:disabled { background: #90a4ba; }
 QPushButton#chip { background: #ffffff; border: 1px solid #9fb3c8; border-radius: 14px; padding: 6px 12px; text-align: left; }
 QTextEdit#input { background: white; border: 1px solid #b8c4d0; border-radius: 8px; padding: 4px; }
 QLabel#welcometitle { font-size: 20pt; font-weight: bold; color: #2b4c7e; }
@@ -594,6 +774,9 @@ class MainWindow(QMainWindow):
         self.current: AssistantMessage | None = None
         self.stream_text = ""
         self.pending: list[str] = []
+        self.active: backends.Found | None = None
+        self.finder: FindWorker | None = None
+        self.search_done = False
 
         self.setWindowTitle(f"{APP_NAME}（TazuneMado） v{__version__}")
         self.resize(int(self.settings.value("w", 860)), int(self.settings.value("h", 760)))
@@ -715,21 +898,50 @@ class MainWindow(QMainWindow):
             b.clicked.connect(lambda _=False, q=q: self.send(q))
             grid.addWidget(b, i // 2, i % 2)
         lay.addLayout(grid)
+        self.setup_banner = QFrame()
+        self.setup_banner.setObjectName("cmdcard")
+        bl = QHBoxLayout(self.setup_banner)
+        bt = QLabel("AIがまだ見つかりません。ボタンを押すと、Ubuntu公式のAIを入れて準備します。")
+        bt.setWordWrap(True)
+        bl.addWidget(bt, 1)
+        bb = QPushButton("AIを準備する")
+        bb.setObjectName("runbtn")
+        bb.clicked.connect(self.open_setup)
+        bl.addWidget(bb)
+        self.setup_banner.setVisible(self.active is None and self.search_done)
+        lay.addWidget(self.setup_banner)
         self.add_widget(box)
 
     def set_status(self, text: str):
         self.status.setText(text)
 
-    # ---- LM Studio
+    # ---- AIの接続先
     def base_url(self) -> str:
-        return self.settings.value("url", DEFAULT_URL)
+        return self.active.url if self.active else backends.LMSTUDIO_URL
 
     def refresh_models(self):
-        try:
-            models = llm.list_models(self.base_url())
-        except Exception as e:  # noqa: BLE001
-            self.set_status("⚠ " + llm.friendly_error(e, self.base_url()).replace("\n", " "))
+        if self.finder is not None:
             return
+        self.set_status("AIを探しています…")
+        self.finder = FindWorker(self.settings.value("backend", backends.AUTO),
+                                 self.settings.value("custom_url", ""), self)
+        self.finder.found.connect(self.on_found)
+        self.finder.start()
+
+    def on_found(self, found):
+        self.finder = None
+        self.search_done = True
+        self.active = found
+        if hasattr(self, "setup_banner"):
+            try:
+                self.setup_banner.setVisible(found is None)
+            except RuntimeError:  # 画面を作り直したあと
+                pass
+        if found is None:
+            self.model_box.clear()
+            self.set_status("⚠ AIが見つかりません。「AIを準備する」を押すか、LM Studioのサーバーを起動してください。")
+            return
+        models = found.models
         saved = self.settings.value("model", "")
         self.model_box.blockSignals(True)
         self.model_box.clear()
@@ -739,9 +951,18 @@ class MainWindow(QMainWindow):
         self.model_box.blockSignals(False)
         if models:
             self.settings.setValue("model", self.model_box.currentText())
-            self.set_status(f"✔ LM Studioにつながりました（モデル {len(models)} 個）")
+            self.set_status(f"✔ {found.label}につながりました（モデル {len(models)} 個）")
         else:
-            self.set_status("⚠ LM Studioにつながりましたが、モデルが読み込まれていません。LM Studioでモデルを読み込んでください。")
+            self.set_status(f"⚠ {found.label}につながりましたが、モデルが読み込まれていません。")
+
+    def open_setup(self):
+        dlg = SetupDialog(self)
+        dlg.ready.connect(self.on_setup_ready)
+        dlg.exec()
+
+    def on_setup_ready(self, found):
+        self.settings.setValue("backend", backends.AUTO)
+        self.on_found(found)
 
     # ---- 会話
     def new_chat(self):
@@ -764,6 +985,11 @@ class MainWindow(QMainWindow):
             if not text:
                 return
             self.input.clear()
+        if self.active is None:
+            self.input.setPlainText(text)
+            if QMessageBox.question(self, APP_NAME, "AIがまだ見つかりません。\nいまAIを準備しますか？") == QMessageBox.Yes:
+                self.open_setup()
+            return
         if not self.history:
             self.clear_chat()
         self.add_widget(UserBubble(text), align_right=True)

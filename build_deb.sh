@@ -49,8 +49,10 @@ Maintainer: Kenji Iida <kenjiiida-commits@users.noreply.github.com>
 Homepage: https://github.com/kenjiiida-commits/TazuneMado
 Description: Ubuntu helper that answers in Japanese with a local AI
  TazuneMado (Tazune-mado) lets beginners coming from Windows ask
- Ubuntu questions in Japanese. A local AI running in LM Studio answers,
- and suggested commands can be run with one button.
+ Ubuntu questions in Japanese. A local AI answers, and suggested
+ commands can be run with one button.
+ The AI can be set up with one button using Canonical's official
+ gemma4 inference snap, or LM Studio can be used instead.
  Each command is checked before running: dangerous commands are blocked,
  and commands needing administrator rights ask for the password via pkexec.
  Conversations never leave the computer.
