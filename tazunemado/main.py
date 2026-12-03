@@ -12,15 +12,15 @@ import sys
 import time
 from pathlib import Path
 
-from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QProcess, QProcessEnvironment, QSettings, Qt, QThread, QTimer, Signal
-from PySide6.QtGui import QFont, QFontDatabase, QGuiApplication, QIcon, QImage, QKeySequence, QPixmap, QShortcut
+from PySide6.QtCore import QUrl, QBuffer, QByteArray, QIODevice, QProcess, QProcessEnvironment, QSettings, Qt, QThread, QTimer, Signal
+from PySide6.QtGui import QDesktopServices, QFont, QFontDatabase, QGuiApplication, QIcon, QImage, QKeySequence, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QFrame,
-    QGridLayout, QHBoxLayout, QLabel, QLineEdit, QMainWindow, QMessageBox, QPlainTextEdit,
+    QGridLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMessageBox, QPlainTextEdit,
     QProgressBar, QPushButton, QScrollArea, QSizePolicy, QSpinBox, QTextEdit, QVBoxLayout, QWidget,
 )
 
-from . import __version__, backends, llm, safety
+from . import __version__, backends, history, llm, madoseries, safety, voice
 
 APP_NAME = "たずね窓"
 DEFAULT_URL = "http://localhost:1234/v1"
@@ -40,18 +40,24 @@ SYSTEM_PROMPT = """あなたは「たずね窓」という、Ubuntuの相談役�
 
 ## 答え方のルール
 - 日本語で、やさしく短く答える。専門用語には一言の説明を添える。
+- あいさつ・自己紹介・「Windowsから来られたのですね」のような前置きは書かず、すぐ本題に入る。{tone}
 - パソコンで実行するコマンドは、必ず ```bash のコードブロックに入れる。1つのブロックには1つの作業だけを入れる。
 - ブロックの直前に「何をするコマンドか」を1行で書く。ユーザーはブロックごとに「実行」ボタンを押せる。
 - まず状態を調べるだけのコマンドを出し、結果を見てから直す手順を出す。いきなり変更するコマンドを出さない。
 - 管理者の権限が必要なときは sudo を付ける。apt には -y を付ける。
 - nano・top・less のような画面を占有するコマンドは使わない。journalctl や systemctl には --no-pager を付ける。ping には -c 4 を付ける。
 - ファイルを消す・設定を変えるなどの操作は、何が変わるかを書く。rm -rf / や mkfs のような取り返しのつかないコマンドは出さない。
+- 設定やファイルを変えるコマンドを出したら、そのすぐあとに「元に戻す方法」を必ず書く。戻すコマンドがあれば、それも ```bash のブロックに入れる。
 - 「設定」アプリなど画面の操作でできることは、その手順も書く（例：右上のメニュー →「設定」→「サウンド」）。
 - Windowsの機能をたずねられたら、Ubuntuで同じことをする方法やソフトを紹介する。
 - ユーザーが【実行結果】を送ってきたら、その内容を読んで、わかったことと次にすることを示す。
 - 画像（画面の写真）が送られてきたら、写っているエラー文や設定の内容を読み取って、何が起きているかを説明してから答える。
 - わからないことを推測で断定しない。
+
+{mado}
 {pcinfo}"""
+
+ZUNDA_TONE = "\n- 語尾を「〜のだ」「〜なのだ」にして、ずんだもんのように話す。ただし手順やコマンドの正確さを何より優先する。"
 
 
 # ---------------------------------------------------------------- パソコン情報
@@ -83,11 +89,12 @@ def pc_info() -> str:
     return "\n".join(lines)
 
 
-def build_system_prompt(include_pc: bool) -> str:
+def build_system_prompt(include_pc: bool, zunda: bool = False) -> str:
     info = ""
     if include_pc:
         info = "\n## 相手のパソコン\n" + pc_info()
-    return SYSTEM_PROMPT.format(pcinfo=info)
+    return SYSTEM_PROMPT.format(pcinfo=info, mado=madoseries.prompt_section(),
+                                tone=ZUNDA_TONE if zunda else "")
 
 
 # ---------------------------------------------------------------- 返事の分解
@@ -159,11 +166,11 @@ def data_url_to_pixmap(url: str) -> QPixmap:
     return pm
 
 
-def build_api_messages(history: list[dict]) -> list[dict]:
+def build_api_messages(hist: list[dict]) -> list[dict]:
     """履歴をAIに送る形にする。画像は最後の1枚だけ送り、古い画像は「画像あり」の文字にする（速さのため）。"""
-    last_img = max((i for i, m in enumerate(history) if m.get("image")), default=-1)
+    last_img = max((i for i, m in enumerate(hist) if m.get("image")), default=-1)
     out = []
-    for i, m in enumerate(history):
+    for i, m in enumerate(hist):
         text = m["content"]
         if m.get("image") and i == last_img:
             out.append({"role": m["role"], "content": [
@@ -495,7 +502,9 @@ class UserBubble(QFrame):
             pm = data_url_to_pixmap(image)
             pic.setPixmap(pm.scaled(320, 220, Qt.KeepAspectRatio, Qt.SmoothTransformation))
             lay.addWidget(pic)
-        if text.startswith("【実行結果】"):
+        if text.startswith("📷"):
+            lbl = QLabel(text)
+        elif text.startswith("【実行結果】"):
             first = text.split("\n出力:", 1)[0]
             shown = first.replace("```bash\n", "").replace("\n```", "")
             lbl = QLabel("📋 " + shown + "\n（出力をAIに見せました）")
@@ -506,8 +515,38 @@ class UserBubble(QFrame):
         lay.addWidget(lbl)
 
 
+class MadoCard(QFrame):
+    """答えに出てきた「〜窓」を開く／入手するカード。"""
+
+    def __init__(self, mado: madoseries.Mado, parent=None):
+        super().__init__(parent)
+        self.setObjectName("madocard")
+        self.mado = mado
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(10, 6, 10, 6)
+        desktop = madoseries.find_desktop(mado)
+        info = QLabel(f"<b>🪟 {mado.name}</b>　{mado.purpose}")
+        info.setWordWrap(True)
+        lay.addWidget(info, 1)
+        if desktop:
+            b = QPushButton(f"{mado.name}を開く")
+            b.setObjectName("runbtn")
+            b.clicked.connect(lambda: madoseries.launch(desktop) or QMessageBox.warning(
+                self, APP_NAME, f"{mado.name}を開けませんでした。"))
+        else:
+            b = QPushButton("ダウンロードページへ")
+            hint = "まだ入っていません。ダウンロードしたDEBは、いれ窓でダブルクリックするだけで入れられます。"
+            if mado.repo == "IreMado":
+                hint = "まだ入っていません。ダウンロードしたDEBは、アプリセンターで開いて入れてください。"
+            b.setToolTip(hint)
+            info.setText(info.text() + f"<br><span style='color:#52606d'>{hint}</span>")
+            b.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(mado.url)))
+        lay.addWidget(b)
+
+
 class AssistantMessage(QFrame):
     send_result = Signal(str)
+    speak_requested = Signal(str)
 
     def __init__(self, settings: QSettings, parent=None):
         super().__init__(parent)
@@ -548,6 +587,16 @@ class AssistantMessage(QFrame):
                 self.lay.addWidget(card)
             else:
                 self.lay.addWidget(CodeCard(part[1], part[2]))
+        for mado in madoseries.mentioned(text):
+            self.lay.addWidget(MadoCard(mado))
+        if text.strip():
+            row = QHBoxLayout()
+            row.addStretch(1)
+            sp = QPushButton("🔊 読み上げ")
+            sp.setToolTip("VOICEVOXの声で読み上げます（VOICEVOXを起動しておいてください）")
+            sp.clicked.connect(lambda: self.speak_requested.emit(text))
+            row.addWidget(sp)
+            self.lay.addLayout(row)
         if error:
             err = QLabel("⚠ " + error)
             err.setObjectName("errlabel")
@@ -719,6 +768,68 @@ class SetupDialog(QDialog):
         super().reject()
 
 
+# ---------------------------------------------------------------- 履歴
+class HistoryDialog(QDialog):
+    open_session = Signal(str)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("相談の履歴 - " + APP_NAME)
+        lay = QVBoxLayout(self)
+        self.search = QLineEdit()
+        self.search.setPlaceholderText("ことばで探す（例：Wi-Fi、音、USB）")
+        self.search.textChanged.connect(self.reload)
+        lay.addWidget(self.search)
+        self.list = QListWidget()
+        self.list.itemDoubleClicked.connect(lambda _: self.on_open())
+        lay.addWidget(self.list, 1)
+        row = QHBoxLayout()
+        self.count = QLabel()
+        row.addWidget(self.count, 1)
+        b = QPushButton("削除")
+        b.clicked.connect(self.on_delete)
+        row.addWidget(b)
+        b = QPushButton("開く")
+        b.setObjectName("sendbtn")
+        b.clicked.connect(self.on_open)
+        row.addWidget(b)
+        b = QPushButton("閉じる")
+        b.clicked.connect(self.reject)
+        row.addWidget(b)
+        lay.addLayout(row)
+        self.resize(560, 480)
+        self.reload()
+
+    def reload(self):
+        self.list.clear()
+        items = history.list_all(self.search.text().strip())
+        for it in items:
+            when = time.strftime("%m/%d %H:%M", time.localtime(it["updated"]))
+            extra = f"（コマンド {it['commands']}回）" if it["commands"] else ""
+            li = QListWidgetItem(f"{when}　{it['title']}{extra}")
+            li.setData(Qt.UserRole, it["id"])
+            self.list.addItem(li)
+        if self.list.count():
+            self.list.setCurrentRow(0)
+        self.count.setText(f"{len(items)} 件" if items else "まだ履歴はありません")
+
+    def _current(self) -> str | None:
+        it = self.list.currentItem()
+        return it.data(Qt.UserRole) if it else None
+
+    def on_open(self):
+        sid = self._current()
+        if sid:
+            self.open_session.emit(sid)
+            self.accept()
+
+    def on_delete(self):
+        sid = self._current()
+        if sid and QMessageBox.question(self, APP_NAME, "この相談を履歴から消しますか？") == QMessageBox.Yes:
+            history.delete(sid)
+            self.reload()
+
+
 # ---------------------------------------------------------------- 設定
 class SettingsDialog(QDialog):
     def __init__(self, settings: QSettings, parent=None):
@@ -758,6 +869,32 @@ class SettingsDialog(QDialog):
         self.fast = QCheckBox("考えずにすぐ答える（Qwen3などの「考えるモデル」が速くなります）")
         self.fast.setChecked(settings.value("no_think", True, type=bool))
         form.addRow(self.fast)
+        vh = QLabel("<b>読み上げ（VOICEVOX）</b>")
+        form.addRow(vh)
+        self.voice = QComboBox()
+        saved = settings.value("voice_label", voice.DEFAULT_SPEAKER)
+        try:
+            speakers = voice.list_speakers()
+        except Exception:  # noqa: BLE001
+            speakers = []
+        if speakers:
+            for label, sid in speakers:
+                self.voice.addItem(label, sid)
+            idx = self.voice.findText(saved)
+            self.voice.setCurrentIndex(max(0, idx))
+        else:
+            self.voice.addItem(saved, int(settings.value("voice_id", 3)))
+            self.voice.setEnabled(False)
+            self.voice.setToolTip("VOICEVOXを起動すると、声を選べます")
+        form.addRow("声", self.voice)
+        if not speakers:
+            form.addRow("", QLabel("※ VOICEVOXを起動してから設定を開くと、声を選べます"))
+        self.auto_speak = QCheckBox("AIの答えを自動で読み上げる")
+        self.auto_speak.setChecked(settings.value("auto_speak", False, type=bool))
+        form.addRow(self.auto_speak)
+        self.zunda = QCheckBox("AIの話し方をずんだもん風にする（〜なのだ）")
+        self.zunda.setChecked(settings.value("zunda_tone", False, type=bool))
+        form.addRow(self.zunda)
         note = QLabel("※ AIはこのパソコンの中で動くので、会話がネットに送られることはありません。")
         note.setWordWrap(True)
         form.addRow(note)
@@ -765,9 +902,14 @@ class SettingsDialog(QDialog):
         bb.accepted.connect(self.save)
         bb.rejected.connect(self.reject)
         form.addRow(bb)
-        self.resize(520, 0)
+        self.setMinimumWidth(560)
+        self.adjustSize()
 
     def save(self):
+        self.settings.setValue("voice_label", self.voice.currentText())
+        self.settings.setValue("voice_id", self.voice.currentData())
+        self.settings.setValue("auto_speak", self.auto_speak.isChecked())
+        self.settings.setValue("zunda_tone", self.zunda.isChecked())
         self.settings.setValue("backend", self.backend.currentData())
         self.settings.setValue("custom_url", self.url.text().strip() or DEFAULT_URL)
         self.settings.setValue("timeout", self.timeout.value())
@@ -823,6 +965,7 @@ QFrame#userbubble { background: #d6ecff; border-radius: 12px; }
 QFrame#aibubble { background: #ffffff; border: 1px solid #d4dbe3; border-radius: 12px; }
 QLabel#aihead { color: #4a6fa5; font-weight: bold; }
 QFrame#cmdcard { background: #f7f9fb; border: 1px solid #c9d3de; border-radius: 8px; }
+QFrame#madocard { background: #eef6ee; border: 1px solid #a5d6a7; border-radius: 8px; }
 QFrame#codecard { background: #f7f9fb; border: 1px dashed #c9d3de; border-radius: 8px; }
 QPlainTextEdit#cmdedit { background: #1e2530; color: #e8f0f8; border-radius: 6px; padding: 4px; }
 QPlainTextEdit#outbox { background: #101418; color: #cfe3cf; border-radius: 6px; }
@@ -855,6 +998,8 @@ class MainWindow(QMainWindow):
         self.stream_text = ""
         self.pending: list[str] = []
         self.active: backends.Found | None = None
+        self.session_id = history.new_id()
+        self.speaker: voice.SpeakWorker | None = None
         self.finder: FindWorker | None = None
         self.search_done = False
 
@@ -880,6 +1025,10 @@ class MainWindow(QMainWindow):
         top.addWidget(b)
         b = QPushButton("新しい相談")
         b.clicked.connect(self.new_chat)
+        top.addWidget(b)
+        b = QPushButton("履歴")
+        b.setToolTip("前の相談を見返します")
+        b.clicked.connect(self.open_history)
         top.addWidget(b)
         b = QPushButton("設定")
         b.clicked.connect(self.open_settings)
@@ -1070,6 +1219,8 @@ class MainWindow(QMainWindow):
             self.stop_ai()
         self.history = []
         self.pending = []
+        self.session_id = history.new_id()
+        self.stop_speaking()
         self.clear_attachment()
         self.clear_chat()
         self.show_welcome()
@@ -1132,7 +1283,8 @@ class MainWindow(QMainWindow):
 
     def ask_ai(self):
         include_pc = self.settings.value("include_pc", True, type=bool)
-        msgs = [{"role": "system", "content": build_system_prompt(include_pc)}]
+        zunda = self.settings.value("zunda_tone", False, type=bool)
+        msgs = [{"role": "system", "content": build_system_prompt(include_pc, zunda)}]
         msgs += build_api_messages(self.history[-12:])
         model = self.model_box.currentText()
         no_think = self.settings.value("no_think", True, type=bool)
@@ -1143,6 +1295,8 @@ class MainWindow(QMainWindow):
             add_to_last_text(msgs[-1], "\n/no_think")
         self.current = AssistantMessage(self.settings)
         self.current.send_result.connect(self.send)
+        self.current.speak_requested.connect(self.speak)
+        self.stop_speaking()
         self.set_status("AIが考えています… 0秒")
         self.add_widget(self.current)
         self.stream_text = ""
@@ -1200,6 +1354,12 @@ class MainWindow(QMainWindow):
         if text.strip():
             visible, _ = llm.visible_text(text)
             self.history.append({"role": "assistant", "content": visible or text})
+            try:
+                history.save(self.session_id, self.history)
+            except OSError:
+                pass
+            if not self._failed and self.settings.value("auto_speak", False, type=bool):
+                QTimer.singleShot(0, lambda t=visible or text: self.speak(t))
         elif self.history and self.history[-1]["role"] == "user":
             # 失敗したときは、次にもう一度送れるよう質問を取り消す
             self.history.pop()
@@ -1217,6 +1377,66 @@ class MainWindow(QMainWindow):
         if self.pending:
             QTimer.singleShot(0, lambda: self.send(self.pending.pop(0)))
 
+    # ---- 読み上げ
+    def speak(self, text: str):
+        self.stop_speaking()
+        words = voice.speech_text(text)
+        if not words:
+            return
+        label = self.settings.value("voice_label", voice.DEFAULT_SPEAKER)
+        sid = int(self.settings.value("voice_id", 3))
+        self.speaker = voice.SpeakWorker(words, sid, self)
+        self.speaker.failed.connect(lambda m: self.set_status("⚠ " + m))
+        self.speaker.started_speaking.connect(
+            lambda: self.set_status(f"🔊 読み上げ中…（VOICEVOX:{voice.character_name(label)}）"))
+        w = self.speaker
+        self.speaker.finished.connect(lambda: self._speak_done(w))
+        self.set_status("🔊 声を作っています…")
+        self.speaker.start()
+
+    def _speak_done(self, worker):
+        if self.speaker is worker:  # 新しい読み上げを始めていたら触らない
+            if self.status.text().startswith("🔊"):
+                self.set_status("")
+            self.speaker = None
+
+    def stop_speaking(self):
+        if self.speaker:
+            self.speaker.stop()
+
+    # ---- 履歴
+    def open_history(self):
+        dlg = HistoryDialog(self)
+        dlg.open_session.connect(self.load_session)
+        dlg.exec()
+
+    def load_session(self, sid: str):
+        try:
+            data = history.load(sid)
+        except (OSError, ValueError):
+            QMessageBox.warning(self, APP_NAME, "この履歴は開けませんでした。")
+            return
+        if self.worker:
+            self.stop_ai()
+            self.worker.wait(2000)
+        self.stop_speaking()
+        self.pending = []
+        self.clear_attachment()
+        self.clear_chat()
+        self.session_id = sid
+        self.history = [{"role": m["role"], "content": m["content"]} for m in data.get("messages", [])]
+        for m in data.get("messages", []):
+            if m["role"] == "user":
+                shown = ("📷（このとき画面の画像も見せました）\n" + m["content"]) if m.get("had_image") else m["content"]
+                self.add_widget(UserBubble(shown), align_right=True)
+            else:
+                msg = AssistantMessage(self.settings)
+                msg.send_result.connect(self.send)
+                msg.speak_requested.connect(self.speak)
+                self.add_widget(msg)
+                msg.finalize(m["content"])
+        self.set_status(f"📂 履歴を開きました：{data.get('title', '')}（続けて相談できます）")
+
     def stop_ai(self):
         if self.worker:
             self.worker.stop()
@@ -1232,6 +1452,9 @@ class MainWindow(QMainWindow):
         if self.worker:
             self.worker.stop()
             self.worker.wait(2000)
+        if self.speaker:
+            self.speaker.stop()
+            self.speaker.wait(2000)
         super().closeEvent(e)
 
 

@@ -54,6 +54,8 @@ Description: Ubuntu helper that answers in Japanese with a local AI
  The AI can be set up with one button using Canonical's official
  gemma4 inference snap, or LM Studio can be used instead.
  Screenshots of error messages can be pasted so the AI can read them.
+ Answers can be read aloud with VOICEVOX, past conversations are saved,
+ and related "Mado" series apps are suggested with a button to open them.
  Each command is checked before running: dangerous commands are blocked,
  and commands needing administrator rights ask for the password via pkexec.
  Conversations never leave the computer.
