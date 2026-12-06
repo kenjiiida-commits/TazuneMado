@@ -61,6 +61,7 @@ Description: Ubuntu helper that answers in Japanese with a local AI
  Settings panels can be opened with one button, PC-specific quirks are
  detected, solved cases are remembered locally, and apt or rm commands can
  be previewed before running.
+ Weekly Linux news is shown on the start screen and given to the AI.
  Each command is checked before running: dangerous commands are blocked,
  and commands needing administrator rights ask for the password via pkexec.
  Conversations never leave the computer.

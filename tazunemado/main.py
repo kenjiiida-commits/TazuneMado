@@ -4,6 +4,7 @@ Ubuntuの困りごとを日本語で聞くと、パソコンの中のAI（LM Stu
 """
 from __future__ import annotations
 
+import html
 import os
 import platform
 import re
@@ -20,8 +21,8 @@ from PySide6.QtWidgets import (
     QProgressBar, QPushButton, QScrollArea, QSizePolicy, QSpinBox, QTextEdit, QVBoxLayout, QWidget,
 )
 
-from . import (__version__, backends, gui_bridge, health, history, llm, madoseries, pcfeatures, recipes,
-               safety, simulate, solved, voice)
+from . import (__version__, backends, gui_bridge, health, history, llm, madoseries, news, pcfeatures,
+               recipes, safety, simulate, solved, voice)
 
 APP_NAME = "たずね窓"
 DEFAULT_URL = "http://localhost:1234/v1"
@@ -57,6 +58,7 @@ SYSTEM_PROMPT = """あなたは「たずね窓」という、Ubuntuの相談役�
 
 {winmap}
 {mado}
+{news}
 {pcinfo}"""
 
 WINDOWS_MAP = """## Windowsの言葉とUbuntuの対応（Windowsの言葉で聞かれたら、これで言いかえて案内する）
@@ -107,13 +109,14 @@ def pc_info() -> str:
     return "\n".join(lines)
 
 
-def build_system_prompt(include_pc: bool, zunda: bool = False, features: list | None = None) -> str:
+def build_system_prompt(include_pc: bool, zunda: bool = False, features: list | None = None,
+                        news_text: str = "") -> str:
     info = ""
     if include_pc:
         info = "\n## 相手のパソコン\n" + pc_info()
         if features:
             info += "\n" + pcfeatures.as_prompt(features)
-    return SYSTEM_PROMPT.format(pcinfo=info, mado=madoseries.prompt_section(), winmap=WINDOWS_MAP,
+    return SYSTEM_PROMPT.format(pcinfo=info, mado=madoseries.prompt_section(), winmap=WINDOWS_MAP, news=news_text,
                                 tone=ZUNDA_TONE if zunda else "")
 
 
@@ -880,6 +883,66 @@ class SetupDialog(QDialog):
         super().reject()
 
 
+# ---------------------------------------------------------------- ニュース
+class NewsDialog(QDialog):
+    ask = Signal(str)
+
+    def __init__(self, data: dict, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("今週のLinuxニュース - " + APP_NAME)
+        outer = QVBoxLayout(self)
+        head = QLabel(f"📰 <b>今週のLinuxニュース</b>（{data.get('updated', '')} に集めたもの）")
+        outer.addWidget(head)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        body = QWidget()
+        lay = QVBoxLayout(body)
+        for it in news.items(data):
+            card = QFrame()
+            card.setObjectName("newscard")
+            cl = QVBoxLayout(card)
+            cat = it.get("category", "")
+            date = it.get("date", "")
+            t = QLabel(f"<span style='color:#4a6fa5'>【{html.escape(cat)}】{html.escape(date)}</span>"
+                       f"<br><b>{html.escape(it['title'])}</b>")
+            t.setWordWrap(True)
+            cl.addWidget(t)
+            if it.get("summary"):
+                sm = QLabel(it["summary"])
+                sm.setWordWrap(True)
+                cl.addWidget(sm)
+            if it.get("beginner_tip"):
+                tip = QLabel("💡 " + it["beginner_tip"])
+                tip.setWordWrap(True)
+                tip.setStyleSheet("color:#7a5a00;")
+                cl.addWidget(tip)
+            row = QHBoxLayout()
+            if it.get("url"):
+                lb = QPushButton("元の記事を開く")
+                lb.clicked.connect(lambda _=False, u=it["url"]: QDesktopServices.openUrl(QUrl(u)))
+                row.addWidget(lb)
+            ab = QPushButton("AIにくわしく聞く")
+            ab.setObjectName("showbtn")
+
+            def on_ask(_=False, it=it):
+                self.ask.emit("このLinuxのニュースについて、初心者にもわかるように教えてください。"
+                              "私のパソコンに関係あるか、何かしたほうがいいことがあるかも教えてください。\n"
+                              f"「{it['title']}」\n{it.get('summary', '')}\n{it.get('url', '')}")
+                self.accept()
+            ab.clicked.connect(on_ask)
+            row.addWidget(ab)
+            row.addStretch(1)
+            cl.addLayout(row)
+            lay.addWidget(card)
+        lay.addStretch(1)
+        scroll.setWidget(body)
+        outer.addWidget(scroll, 1)
+        bb = QPushButton("閉じる")
+        bb.clicked.connect(self.reject)
+        outer.addWidget(bb, 0, Qt.AlignRight)
+        self.resize(640, 640)
+
+
 # ---------------------------------------------------------------- 履歴
 class HistoryDialog(QDialog):
     open_session = Signal(str)
@@ -1004,6 +1067,9 @@ class SettingsDialog(QDialog):
         self.auto_speak = QCheckBox("AIの答えを自動で読み上げる")
         self.auto_speak.setChecked(settings.value("auto_speak", False, type=bool))
         form.addRow(self.auto_speak)
+        self.news_on = QCheckBox("週に一度のLinuxニュースを読み込む（AIの知識の古さを補います）")
+        self.news_on.setChecked(settings.value("news_enabled", True, type=bool))
+        form.addRow(self.news_on)
         self.zunda = QCheckBox("AIの話し方をずんだもん風にする（〜なのだ）")
         self.zunda.setChecked(settings.value("zunda_tone", False, type=bool))
         form.addRow(self.zunda)
@@ -1022,6 +1088,7 @@ class SettingsDialog(QDialog):
         self.settings.setValue("voice_id", self.voice.currentData())
         self.settings.setValue("auto_speak", self.auto_speak.isChecked())
         self.settings.setValue("zunda_tone", self.zunda.isChecked())
+        self.settings.setValue("news_enabled", self.news_on.isChecked())
         self.settings.setValue("backend", self.backend.currentData())
         self.settings.setValue("custom_url", self.url.text().strip() or DEFAULT_URL)
         self.settings.setValue("timeout", self.timeout.value())
@@ -1081,6 +1148,10 @@ QFrame#undocard { background: #fbf7ee; border: 1px dashed #c9a85a; border-radius
 QLabel#undonote { color: #7a5a00; }
 QPushButton#panelbtn { background: #eef3fb; border: 1px solid #90a9cf; }
 QLabel#features { background: #fffbea; border: 1px solid #e6d58a; border-radius: 8px; padding: 8px; }
+QFrame#newsbox { background: #f3f7fc; border: 1px solid #b9cbe4; border-radius: 8px; }
+QFrame#newscard { background: #ffffff; border: 1px solid #d4dbe3; border-radius: 8px; }
+QPushButton#newsitem { background: transparent; border: none; text-align: left; color: #1f4e8c; padding: 2px 4px; }
+QPushButton#newsitem:hover { text-decoration: underline; }
 QFrame#madocard { background: #eef6ee; border: 1px solid #a5d6a7; border-radius: 8px; }
 QFrame#codecard { background: #f7f9fb; border: 1px dashed #c9d3de; border-radius: 8px; }
 QPlainTextEdit#cmdedit { background: #1e2530; color: #e8f0f8; border-radius: 6px; padding: 4px; }
@@ -1118,6 +1189,8 @@ class MainWindow(QMainWindow):
         self.speaker: voice.SpeakWorker | None = None
         self.features: list = []
         self.features_label: QLabel | None = None
+        self.news: dict | None = None
+        self.news_box: QFrame | None = None
         self.finder: FindWorker | None = None
         self.search_done = False
 
@@ -1226,6 +1299,12 @@ class MainWindow(QMainWindow):
         self.feature_worker = pcfeatures.FeatureWorker(self)
         self.feature_worker.done.connect(self.on_features)
         self.feature_worker.start()
+        if self.settings.value("news_enabled", True, type=bool):
+            self.news = news.load_cache()  # まず前回の分を出し、ネットの新しい分で置きかえる
+            self._fill_news()
+            self.news_worker = news.NewsWorker(self)
+            self.news_worker.done.connect(self.on_news)
+            self.news_worker.start()
 
     # ---- 画面まわり
     def _maybe_scroll(self, _min, maximum):
@@ -1277,6 +1356,11 @@ class MainWindow(QMainWindow):
         self.features_label.setWordWrap(True)
         self._fill_features()
         lay.addWidget(self.features_label)
+        self.news_box = QFrame()
+        self.news_box.setObjectName("newsbox")
+        QVBoxLayout(self.news_box).setContentsMargins(10, 6, 10, 6)
+        lay.addWidget(self.news_box)
+        self._fill_news()
         hb = QPushButton("🩺 パソコンの健康診断をする（調べるだけで安全）")
         hb.setObjectName("chip")
         hb.clicked.connect(self.start_health)
@@ -1436,7 +1520,8 @@ class MainWindow(QMainWindow):
     def ask_ai(self):
         include_pc = self.settings.value("include_pc", True, type=bool)
         zunda = self.settings.value("zunda_tone", False, type=bool)
-        msgs = [{"role": "system", "content": build_system_prompt(include_pc, zunda, self.features)}]
+        news_text = news.as_prompt(self.news) if self.settings.value("news_enabled", True, type=bool) else ""
+        msgs = [{"role": "system", "content": build_system_prompt(include_pc, zunda, self.features, news_text)}]
         msgs += build_api_messages(self.history[-12:])
         model = self.model_box.currentText()
         no_think = self.settings.value("no_think", True, type=bool)
@@ -1555,6 +1640,46 @@ class MainWindow(QMainWindow):
             lbl.show()
         except RuntimeError:  # 画面を作り直したあと
             self.features_label = None
+
+    # ---- ニュース
+    def on_news(self, data):
+        if data:
+            self.news = data
+        self._fill_news()
+
+    def _fill_news(self):
+        box = self.news_box
+        if box is None:
+            return
+        try:
+            lay = box.layout()
+            while lay.count():
+                item = lay.takeAt(0)
+                if item.widget():
+                    item.widget().deleteLater()
+            its = news.items(self.news) if self.settings.value("news_enabled", True, type=bool) else []
+            if not its:
+                box.hide()
+                return
+            lay.addWidget(QLabel(f"📰 <b>今週のLinuxニュース</b>（{self.news.get('updated', '')}）"))
+            for it in its[:4]:
+                b = QPushButton(f"【{it.get('category', '')}】{it['title']}")
+                b.setObjectName("newsitem")
+                b.clicked.connect(self.open_news)
+                lay.addWidget(b)
+            more = QPushButton(f"すべて見る（{len(its)}件）")
+            more.clicked.connect(self.open_news)
+            lay.addWidget(more, 0, Qt.AlignRight)
+            box.show()
+        except RuntimeError:  # 画面を作り直したあと
+            self.news_box = None
+
+    def open_news(self):
+        if not news.items(self.news):
+            return
+        dlg = NewsDialog(self.news, self)
+        dlg.ask.connect(self.send)
+        dlg.exec()
 
     # ---- 解決した
     def last_question(self) -> str:
