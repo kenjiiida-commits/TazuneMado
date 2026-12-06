@@ -56,6 +56,8 @@ Description: Ubuntu helper that answers in Japanese with a local AI
  Screenshots of error messages can be pasted so the AI can read them.
  Answers can be read aloud with VOICEVOX, past conversations are saved,
  and related "Mado" series apps are suggested with a button to open them.
+ A one-click health check, undo help for changed settings, and built-in
+ answers for common problems (even without AI) are included.
  Each command is checked before running: dangerous commands are blocked,
  and commands needing administrator rights ask for the password via pkexec.
  Conversations never leave the computer.

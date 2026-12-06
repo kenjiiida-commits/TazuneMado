@@ -20,7 +20,7 @@ from PySide6.QtWidgets import (
     QProgressBar, QPushButton, QScrollArea, QSizePolicy, QSpinBox, QTextEdit, QVBoxLayout, QWidget,
 )
 
-from . import __version__, backends, history, llm, madoseries, safety, voice
+from . import __version__, backends, health, history, llm, madoseries, recipes, safety, voice
 
 APP_NAME = "たずね窓"
 DEFAULT_URL = "http://localhost:1234/v1"
@@ -218,17 +218,24 @@ def shlex_quote(s: str) -> str:
 class CommandCard(QFrame):
     send_result = Signal(str)
 
-    def __init__(self, cmd: str, settings: QSettings, parent=None):
+    def __init__(self, cmd: str, settings: QSettings, is_undo: bool = False, parent=None):
         super().__init__(parent)
         self.settings = settings
         self.proc: QProcess | None = None
         self.output = ""
         self.used_root = False
-        self.setObjectName("cmdcard")
+        self.is_undo = is_undo
+        self.ran_level = ""
+        self.setObjectName("undocard" if is_undo else "cmdcard")
 
         lay = QVBoxLayout(self)
         lay.setContentsMargins(10, 8, 10, 8)
         lay.setSpacing(6)
+        if is_undo:
+            u = QLabel("↩ これは<b>元に戻すとき</b>に使うコマンドです。必要になったときだけ実行してください。")
+            u.setWordWrap(True)
+            u.setObjectName("undonote")
+            lay.addWidget(u)
 
         self.badge = QLabel()
         self.badge.setObjectName("badge")
@@ -281,8 +288,13 @@ class CommandCard(QFrame):
         self.show_btn.setObjectName("showbtn")
         self.show_btn.clicked.connect(self.on_send_result)
         self.show_btn.hide()
+        self.undo_btn = QPushButton("↩ 元に戻す")
+        self.undo_btn.setToolTip("このコマンドで変わったところを元に戻す方法を、AIにたずねます")
+        self.undo_btn.clicked.connect(self.on_undo)
+        self.undo_btn.hide()
         self.status.hide()
         res_row.addWidget(self.status, 1)
+        res_row.addWidget(self.undo_btn)
         res_row.addWidget(self.show_btn)
         lay.addLayout(res_row)
 
@@ -357,6 +369,7 @@ class CommandCard(QFrame):
         self.proc.errorOccurred.connect(self.on_error)
 
         self.used_root = v.needs_root
+        self.ran_level = v.level
         if v.needs_root:
             if not shutil.which("pkexec"):
                 QMessageBox.warning(self, APP_NAME, "pkexec が見つからないため、管理者実行ができません。\n「端末で実行」を使ってください。")
@@ -435,6 +448,9 @@ class CommandCard(QFrame):
             self.out_box.setPlainText("（表示された文字はありません）")
         self.status.setText(msg)
         self.show_btn.show()
+        if code == 0 and status != QProcess.CrashExit and not self.is_undo \
+                and self.ran_level in (safety.CAUTION, safety.ADMIN):
+            self.undo_btn.show()
         self._reset()
         if self.settings.value("auto_send", False, type=bool):
             self.on_send_result()
@@ -454,6 +470,16 @@ class CommandCard(QFrame):
                 "この結果から、わかったことと次にすることを教えてください。")
         self.show_btn.setEnabled(False)
         self.show_btn.setText("AIに見せました")
+        self.send_result.emit(text)
+
+
+    def on_undo(self):
+        out = shorten_for_ai(self.output.strip() or "（出力なし）", 1500)
+        text = (f"【元に戻したい】\n次のコマンドを実行しましたが、元に戻したいです。\nコマンド:\n```bash\n{self.command()}\n```\n"
+                f"結果: {getattr(self, 'exit_msg', '')}\n出力:\n```\n{out}\n```\n"
+                "元に戻すコマンドを教えてください。完全には戻せない場合や、戻すと困ることがある場合は、それも教えてください。")
+        self.undo_btn.setEnabled(False)
+        self.undo_btn.setText("戻し方をたずねました")
         self.send_result.emit(text)
 
 
@@ -504,6 +530,11 @@ class UserBubble(QFrame):
             lay.addWidget(pic)
         if text.startswith("📷"):
             lbl = QLabel(text)
+        elif text.startswith("【健康診断】"):
+            lbl = QLabel("🩺 パソコンの健康診断の結果をAIに見せました")
+        elif text.startswith("【元に戻したい】"):
+            cmd = text.split("```bash\n", 1)[1].split("\n```", 1)[0] if "```bash\n" in text else ""
+            lbl = QLabel("↩ 元に戻したい：\n" + cmd)
         elif text.startswith("【実行結果】"):
             first = text.split("\n出力:", 1)[0]
             shown = first.replace("```bash\n", "").replace("\n```", "")
@@ -578,11 +609,17 @@ class AssistantMessage(QFrame):
         self.full = full
         text, _ = llm.visible_text(full)
         self.live.deleteLater()
+        last_text = ""
+        undo_mode = False
         for part in split_reply(text):
             if part[0] == "text":
                 self.lay.addWidget(md_label(part[1]))
+                last_text = part[1]
+                # 「元に戻す方法」の見出しや文のあとのコマンドは、戻すとき用
+                last_line = last_text.strip().splitlines()[-1] if last_text.strip() else ""
+                undo_mode = any(w in last_line for w in ("元に戻す", "戻す方法", "戻すとき", "戻したいとき", "取り消す"))
             elif part[0] == "cmd":
-                card = CommandCard(part[1], self.settings)
+                card = CommandCard(part[1], self.settings, is_undo=undo_mode)
                 card.send_result.connect(self.send_result)
                 self.lay.addWidget(card)
             else:
@@ -965,6 +1002,8 @@ QFrame#userbubble { background: #d6ecff; border-radius: 12px; }
 QFrame#aibubble { background: #ffffff; border: 1px solid #d4dbe3; border-radius: 12px; }
 QLabel#aihead { color: #4a6fa5; font-weight: bold; }
 QFrame#cmdcard { background: #f7f9fb; border: 1px solid #c9d3de; border-radius: 8px; }
+QFrame#undocard { background: #fbf7ee; border: 1px dashed #c9a85a; border-radius: 8px; }
+QLabel#undonote { color: #7a5a00; }
 QFrame#madocard { background: #eef6ee; border: 1px solid #a5d6a7; border-radius: 8px; }
 QFrame#codecard { background: #f7f9fb; border: 1px dashed #c9d3de; border-radius: 8px; }
 QPlainTextEdit#cmdedit { background: #1e2530; color: #e8f0f8; border-radius: 6px; padding: 4px; }
@@ -1026,6 +1065,10 @@ class MainWindow(QMainWindow):
         b = QPushButton("新しい相談")
         b.clicked.connect(self.new_chat)
         top.addWidget(b)
+        self.health_btn = QPushButton("🩺 健康診断")
+        self.health_btn.setToolTip("パソコンの状態をまとめて調べます（調べるだけで、何も変えません）")
+        self.health_btn.clicked.connect(self.start_health)
+        top.addWidget(self.health_btn)
         b = QPushButton("履歴")
         b.setToolTip("前の相談を見返します")
         b.clicked.connect(self.open_history)
@@ -1147,10 +1190,15 @@ class MainWindow(QMainWindow):
             b.clicked.connect(lambda _=False, q=q: self.send(q))
             grid.addWidget(b, i // 2, i % 2)
         lay.addLayout(grid)
+        hb = QPushButton("🩺 パソコンの健康診断をする（調べるだけで安全）")
+        hb.setObjectName("chip")
+        hb.clicked.connect(self.start_health)
+        lay.addWidget(hb)
         self.setup_banner = QFrame()
         self.setup_banner.setObjectName("cmdcard")
         bl = QHBoxLayout(self.setup_banner)
-        bt = QLabel("AIがまだ見つかりません。ボタンを押すと、Ubuntu公式のAIを入れて準備します。")
+        bt = QLabel("AIがまだ見つかりません。ボタンを押すと、Ubuntu公式のAIを入れて準備します。\n"
+                    "（AIがなくても、上の「よくある相談」と健康診断は使えます）")
         bt.setWordWrap(True)
         bl.addWidget(bt, 1)
         bb = QPushButton("AIを準備する")
@@ -1242,6 +1290,15 @@ class MainWindow(QMainWindow):
                 text = "この画面について教えてください。何が起きていて、どうすればいいですか？"
             self.input.clear()
         if self.active is None:
+            r = None if (image or text.startswith("【")) else recipes.find(text)
+            if r:
+                if not self.history:
+                    self.clear_chat()
+                self.add_widget(UserBubble(text), align_right=True)
+                self.history.append({"role": "user", "content": text})
+                self.show_offline(recipes.answer(r))
+                self.set_status("📘 AIが見つからないので、定番の答えを出しました（AIを準備すると、もっとくわしく答えます）")
+                return
             self.input.setPlainText(text)
             if QMessageBox.question(self, APP_NAME, "AIがまだ見つかりません。\nいまAIを準備しますか？") == QMessageBox.Yes:
                 self.open_setup()
@@ -1361,8 +1418,14 @@ class MainWindow(QMainWindow):
             if not self._failed and self.settings.value("auto_speak", False, type=bool):
                 QTimer.singleShot(0, lambda t=visible or text: self.speak(t))
         elif self.history and self.history[-1]["role"] == "user":
-            # 失敗したときは、次にもう一度送れるよう質問を取り消す
-            self.history.pop()
+            q = self.history[-1]["content"]
+            r = None if (q.startswith("【") or self.history[-1].get("image")) else recipes.find(q)
+            if r and self._failed:
+                # AIにつながらなかったので、定番の答えで助ける
+                QTimer.singleShot(0, lambda r=r: self.show_offline(recipes.answer(r)))
+            else:
+                # 失敗したときは、次にもう一度送れるよう質問を取り消す
+                self.history.pop()
         self.worker = None
         self.current = None
         self.send_btn.setEnabled(True)
@@ -1376,6 +1439,53 @@ class MainWindow(QMainWindow):
         self.input.setFocus()
         if self.pending:
             QTimer.singleShot(0, lambda: self.send(self.pending.pop(0)))
+
+    # ---- AIなしの答え
+    def show_offline(self, text: str):
+        msg = AssistantMessage(self.settings)
+        msg.send_result.connect(self.send)
+        msg.speak_requested.connect(self.speak)
+        self.add_widget(msg)
+        msg.finalize(text)
+        self.history.append({"role": "assistant", "content": text})
+        try:
+            history.save(self.session_id, self.history)
+        except OSError:
+            pass
+
+    # ---- 健康診断
+    def start_health(self):
+        if self.worker or getattr(self, "health_worker", None):
+            return
+        if not self.history:
+            self.clear_chat()
+        self.add_widget(UserBubble("🩺 パソコンの健康診断をお願いします"), align_right=True)
+        self.set_status("🩺 パソコンの状態を調べています…（調べるだけで、何も変えません）")
+        self.health_btn.setEnabled(False)
+        self.health_worker = health.HealthWorker(self)
+        self.health_worker.done.connect(self.on_health_done)
+        self.health_worker.start()
+
+    def on_health_done(self, res):
+        self.health_worker = None
+        self.health_btn.setEnabled(True)
+        summary = "📋 **かんたん判定**（たずね窓が自動で判定しました）\n\n" + res.local_summary()
+        msg = AssistantMessage(self.settings)
+        msg.speak_requested.connect(self.speak)
+        self.add_widget(msg)
+        msg.finalize(summary)
+        self.history.append({"role": "user", "content": "パソコンの健康診断をお願いします"})
+        self.history.append({"role": "assistant", "content": summary})
+        if self.active is None:
+            self.set_status("🩺 健康診断が終わりました（AIを準備すると、エラーの中身までくわしく見てもらえます）")
+            try:
+                history.save(self.session_id, self.history)
+            except OSError:
+                pass
+            return
+        # くわしい読み解きはAIに頼む
+        self.history.append({"role": "user", "content": health.AI_REQUEST + res.report()})
+        self.ask_ai()
 
     # ---- 読み上げ
     def speak(self, text: str):
