@@ -58,6 +58,9 @@ Description: Ubuntu helper that answers in Japanese with a local AI
  and related "Mado" series apps are suggested with a button to open them.
  A one-click health check, undo help for changed settings, and built-in
  answers for common problems (even without AI) are included.
+ Settings panels can be opened with one button, PC-specific quirks are
+ detected, solved cases are remembered locally, and apt or rm commands can
+ be previewed before running.
  Each command is checked before running: dangerous commands are blocked,
  and commands needing administrator rights ask for the password via pkexec.
  Conversations never leave the computer.
