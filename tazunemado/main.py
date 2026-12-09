@@ -21,7 +21,7 @@ from PySide6.QtWidgets import (
     QProgressBar, QPushButton, QScrollArea, QSizePolicy, QSpinBox, QTextEdit, QVBoxLayout, QWidget,
 )
 
-from . import (__version__, backends, gui_bridge, health, history, llm, madoseries, news, pcfeatures,
+from . import (__version__, backends, consult, gui_bridge, health, history, llm, madoseries, news, pcfeatures,
                recipes, safety, simulate, solved, voice)
 
 APP_NAME = "たずね窓"
@@ -53,6 +53,7 @@ SYSTEM_PROMPT = """あなたは「たずね窓」という、Ubuntuの相談役�
 - 「設定」アプリなど画面の操作でできることは、その手順も書く（例：右上のメニュー →「設定」→「サウンド」）。
 - Windowsの機能をたずねられたら、Ubuntuで同じことをする方法やソフトを紹介する。
 - ユーザーが【実行結果】を送ってきたら、その内容を読んで、わかったことと次にすることを示す。
+- ほかの「〜窓」（くみ窓など）から【くみ窓の健康診断】のような結果が送られてきたら、問題のある項目を先に、わかりやすく説明し、必要なら次にすることを示す。問題がなければ、そう伝える。
 - 画像（画面の写真）が送られてきたら、写っているエラー文や設定の内容を読み取って、何が起きているかを説明してから答える。
 - わからないことを推測で断定しない。
 
@@ -588,6 +589,11 @@ class UserBubble(QFrame):
             lbl = QLabel(text)
         elif text.startswith("【健康診断】"):
             lbl = QLabel("🩺 パソコンの健康診断の結果をAIに見せました")
+        elif text.startswith("【") and "】" in text[:30] and not text.startswith("【実行結果】") \
+                and len(text) > 200:
+            title = text[1:text.index("】")]
+            body = [ln for ln in text[text.index("】") + 1:].splitlines() if ln.strip()][:4]
+            lbl = QLabel(f"📨 {title}を受け取って相談しました\n" + "\n".join(body) + "\n…（全文をAIに見せました）")
         elif text.startswith("【元に戻したい】"):
             cmd = text.split("```bash\n", 1)[1].split("\n```", 1)[0] if "```bash\n" in text else ""
             lbl = QLabel("↩ 元に戻したい：\n" + cmd)
@@ -1176,8 +1182,9 @@ QLabel#status { color: #52606d; }
 
 # ---------------------------------------------------------------- メイン画面
 class MainWindow(QMainWindow):
-    def __init__(self):
+    def __init__(self, consult_text: str = ""):
         super().__init__()
+        self.pending_consult = consult_text
         self.settings = QSettings("TazuneMado", "TazuneMado")
         self.history: list[dict] = []
         self.worker: llm.ChatWorker | None = None
@@ -1296,6 +1303,10 @@ class MainWindow(QMainWindow):
 
         self.show_welcome()
         QTimer.singleShot(100, self.refresh_models)
+        # ほかの窓からの相談を待ち受ける（たずね窓がもう開いているとき用）
+        self.receiver = consult.Receiver(self)
+        self.receiver.received.connect(self.receive_consult)
+        self.receiver.start()
         self.feature_worker = pcfeatures.FeatureWorker(self)
         self.feature_worker.done.connect(self.on_features)
         self.feature_worker.start()
@@ -1405,6 +1416,9 @@ class MainWindow(QMainWindow):
                 self.setup_banner.setVisible(found is None)
             except RuntimeError:  # 画面を作り直したあと
                 pass
+        if self.pending_consult:
+            text, self.pending_consult = self.pending_consult, ""
+            QTimer.singleShot(0, lambda: self.receive_consult(text))
         if found is None:
             self.model_box.clear()
             self.set_status("⚠ AIが見つかりません。「AIを準備する」を押すか、LM Studioのサーバーを起動してください。")
@@ -1641,6 +1655,27 @@ class MainWindow(QMainWindow):
         except RuntimeError:  # 画面を作り直したあと
             self.features_label = None
 
+    # ---- ほかの窓からの相談
+    def receive_consult(self, text: str):
+        self.showNormal()
+        self.raise_()
+        self.activateWindow()
+        if not self.search_done:  # AIを探している途中なら、見つかってから送る
+            self.pending_consult = text
+            self.set_status("📨 相談を受け取りました。AIの準備ができたら送ります…")
+            return
+        if self.active is None:
+            self.input.setPlainText(text)
+            self.set_status("📨 相談の内容を入力欄に入れました。AIが見つからないので、AIを準備してから送信してください")
+            return
+        if self.worker:
+            self.send(text)  # 答えている途中なら、答え終わってから送る
+            return
+        if self.history:
+            self.new_chat()  # 別の相談として始める
+        self.send(text)
+        self.set_status("📨 ほかの窓からの相談を受け取って、AIに送りました")
+
     # ---- ニュース
     def on_news(self, data):
         if data:
@@ -1827,6 +1862,7 @@ class MainWindow(QMainWindow):
         if self.speaker:
             self.speaker.stop()
             self.speaker.wait(2000)
+        self.receiver.stop()
         super().closeEvent(e)
 
 
@@ -1839,8 +1875,12 @@ def find_icon() -> QIcon:
 
 
 def main():
+    path, rest = consult.parse_args(sys.argv[1:])
+    text = consult.read_file(path) if path else ""
+    if text and consult.send_to_running(text):
+        sys.exit(0)  # 開いているたずね窓に渡せたので、こちらは終わる
     QGuiApplication.setDesktopFileName("tazunemado")
-    app = QApplication(sys.argv)
+    app = QApplication([sys.argv[0]] + rest)
     app.setApplicationName("TazuneMado")
     app.setApplicationDisplayName(APP_NAME)
     app.setWindowIcon(find_icon())
@@ -1850,8 +1890,10 @@ def main():
             app.setFont(QFont(f, 11))
             break
     app.setStyleSheet(STYLE)
-    w = MainWindow()
+    w = MainWindow(consult_text=text)
     w.show()
+    if path and not text:
+        w.set_status(f"⚠ 相談のファイルを読めませんでした：{path}")
     sys.exit(app.exec())
 
 

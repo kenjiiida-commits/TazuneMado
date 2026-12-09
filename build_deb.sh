@@ -15,7 +15,7 @@ cp LICENSE "$OUT/usr/share/doc/$PKG/copyright"
 
 cat > "$OUT/usr/bin/$PKG" <<'SH'
 #!/bin/sh
-cd /usr/share/tazunemado && exec python3 -m tazunemado "$@"
+PYTHONPATH=/usr/share/tazunemado exec python3 -m tazunemado "$@"
 SH
 chmod 755 "$OUT/usr/bin/$PKG"
 
