@@ -62,6 +62,8 @@ Description: Ubuntu helper that answers in Japanese with a local AI
  detected, solved cases are remembered locally, and apt or rm commands can
  be previewed before running.
  Weekly Linux news is shown on the start screen and given to the AI.
+ A built-in command dictionary explains about 130 commands and shell
+ symbols, and can break any command line into parts with plain explanations.
  Each command is checked before running: dangerous commands are blocked,
  and commands needing administrator rights ask for the password via pkexec.
  Conversations never leave the computer.

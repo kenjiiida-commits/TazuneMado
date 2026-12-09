@@ -17,11 +17,12 @@ from PySide6.QtCore import QUrl, QBuffer, QByteArray, QIODevice, QProcess, QProc
 from PySide6.QtGui import QDesktopServices, QFont, QFontDatabase, QGuiApplication, QIcon, QImage, QKeySequence, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QFrame,
-    QGridLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMessageBox, QPlainTextEdit,
+    QGridLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QSplitter, QTabWidget,
+    QTextBrowser, QMessageBox, QPlainTextEdit,
     QProgressBar, QPushButton, QScrollArea, QSizePolicy, QSpinBox, QTextEdit, QVBoxLayout, QWidget,
 )
 
-from . import (__version__, backends, consult, gui_bridge, health, history, llm, madoseries, news, pcfeatures,
+from . import (__version__, backends, cmddict, consult, gui_bridge, health, history, llm, madoseries, news, pcfeatures,
                recipes, safety, simulate, solved, voice)
 
 APP_NAME = "たずね窓"
@@ -289,6 +290,9 @@ class CommandCard(QFrame):
         self.term_btn.clicked.connect(self.on_terminal)
         self.copy_btn = QPushButton("コピー")
         self.copy_btn.clicked.connect(self.on_copy)
+        self.mean_btn = QPushButton("📖 意味")
+        self.mean_btn.setToolTip("このコマンドを部品ごとに説明します（コマンド辞典）")
+        self.mean_btn.clicked.connect(self.toggle_meaning)
         self.sim_btn = QPushButton("🔍 試しに確かめる")
         self.sim_btn.setToolTip("本当には実行せずに、入る部品や消えるファイルを先に確かめます")
         self.sim_btn.clicked.connect(self.on_simulate)
@@ -296,10 +300,20 @@ class CommandCard(QFrame):
         self.stop_btn = QPushButton("■ 止める")
         self.stop_btn.clicked.connect(self.on_stop)
         self.stop_btn.hide()
-        for b in (self.run_btn, self.sim_btn, self.term_btn, self.copy_btn, self.stop_btn):
+        for b in (self.run_btn, self.mean_btn, self.sim_btn, self.term_btn, self.copy_btn, self.stop_btn):
             row.addWidget(b)
         row.addStretch(1)
         lay.addLayout(row)
+
+        self.meaning = QLabel()
+        self.meaning.setObjectName("meaning")
+        self.meaning.setWordWrap(True)
+        self.meaning.setTextFormat(Qt.RichText)
+        self.meaning.setTextInteractionFlags(Qt.TextBrowserInteraction)
+        self.meaning.linkActivated.connect(self.on_meaning_link)
+        self.meaning.hide()
+        lay.addWidget(self.meaning)
+        self.meaning_links = LinkMap()
 
         self.out_box = QPlainTextEdit()
         self.out_box.setObjectName("outbox")
@@ -503,6 +517,26 @@ class CommandCard(QFrame):
         self.send_result.emit(text)
 
 
+    # 辞典を開く方法（MainWindow が入れる）
+    dict_opener = None
+
+    def toggle_meaning(self):
+        if self.meaning.isVisible():
+            self.meaning.hide()
+            self.mean_btn.setText("📖 意味")
+            return
+        self.meaning_links = LinkMap()
+        self.meaning.setText(cmddict.explain_html(self.command(), self.meaning_links) +
+                             f"<p><a href='{self.meaning_links('dict', self.command())}'>📖 コマンド辞典で開く</a></p>")
+        self.meaning.show()
+        self.mean_btn.setText("📖 意味を閉じる")
+
+    def on_meaning_link(self, href: str):
+        act = self.meaning_links.get(QUrl(href))
+        if act and CommandCard.dict_opener:
+            kind, value = act
+            CommandCard.dict_opener(entry=value if kind == "entry" else "", explain=value if kind == "dict" else "")
+
     def on_simulate(self):
         script = simulate.plan(self.command())
         if not script or self.sim_proc is not None or self.proc is not None:
@@ -672,6 +706,7 @@ class AssistantMessage(QFrame):
     def finalize(self, full: str, error: str = ""):
         self.full = full
         text, _ = llm.visible_text(full)
+        self.live.hide()
         self.live.deleteLater()
         last_text = ""
         undo_mode = False
@@ -887,6 +922,183 @@ class SetupDialog(QDialog):
     def reject(self):
         self.poll.stop()
         super().reject()
+
+
+# ---------------------------------------------------------------- コマンド辞典
+class LinkMap:
+    """HTMLのリンクに、コマンドを番号で持たせる（日本語や | を含んでいても安全）。"""
+
+    def __init__(self):
+        self.items: list[tuple[str, str]] = []
+
+    def __call__(self, kind: str, value: str) -> str:
+        self.items.append((kind, value))
+        return f"act:{len(self.items) - 1}"
+
+    def get(self, url: QUrl) -> tuple[str, str] | None:
+        t = url.toString()
+        if t.startswith("act:"):
+            try:
+                return self.items[int(t[4:])]
+            except (ValueError, IndexError):
+                return None
+        return None
+
+
+class CommandDictDialog(QDialog):
+    try_command = Signal(str)
+    ask_ai = Signal(str)
+
+    def __init__(self, parent=None, entry: str = "", explain: str = ""):
+        super().__init__(parent)
+        self.setWindowTitle("コマンド辞典 - " + APP_NAME)
+        self.links = LinkMap()
+        lay = QVBoxLayout(self)
+        self.tabs = QTabWidget()
+        lay.addWidget(self.tabs, 1)
+
+        # 1) 辞典で引く
+        t1 = QWidget()
+        l1 = QVBoxLayout(t1)
+        self.search = QLineEdit()
+        self.search.setPlaceholderText("ことばやコマンド名で探す（例：解凍、温度、容量、ls、apt）")
+        self.search.textChanged.connect(self.fill_list)
+        l1.addWidget(self.search)
+        sp = QSplitter()
+        self.list = QListWidget()
+        self.list.currentItemChanged.connect(self.show_current)
+        sp.addWidget(self.list)
+        self.view = QTextBrowser()
+        self.view.setOpenLinks(False)
+        self.view.anchorClicked.connect(self.on_link)
+        sp.addWidget(self.view)
+        sp.setSizes([280, 600])
+        l1.addWidget(sp, 1)
+        self.tabs.addTab(t1, "📖 辞典で引く")
+
+        # 2) コマンドの意味を調べる
+        t2 = QWidget()
+        l2 = QVBoxLayout(t2)
+        l2.addWidget(QLabel("AIやClaudeが教えてくれたコマンドを貼ると、部品ごとに意味を説明します（実行はしません）。"))
+        self.cmd_in = QPlainTextEdit()
+        self.cmd_in.setFont(QFontDatabase.systemFont(QFontDatabase.FixedFont))
+        self.cmd_in.setPlaceholderText("例：sudo apt update && sudo apt full-upgrade -y")
+        self.cmd_in.setFixedHeight(70)
+        l2.addWidget(self.cmd_in)
+        row = QHBoxLayout()
+        b = QPushButton("📖 部品ごとに調べる")
+        b.setObjectName("sendbtn")
+        b.clicked.connect(self.do_explain)
+        row.addWidget(b)
+        b = QPushButton("▶ たずね窓で試す")
+        b.setToolTip("安全チェックつきのコマンドカードにして、たずね窓の画面に出します")
+        b.clicked.connect(lambda: self.cmd_in.toPlainText().strip() and self._try(self.cmd_in.toPlainText().strip()))
+        row.addWidget(b)
+        b = QPushButton("🤖 AIにくわしく聞く")
+        b.clicked.connect(self.ask_explain)
+        row.addWidget(b)
+        row.addStretch(1)
+        l2.addLayout(row)
+        self.out = QTextBrowser()
+        self.out.setOpenLinks(False)
+        self.out.anchorClicked.connect(self.on_link)
+        l2.addWidget(self.out, 1)
+        self.tabs.addTab(t2, "🔎 コマンドの意味を調べる")
+
+        bb = QPushButton("閉じる")
+        bb.clicked.connect(self.reject)
+        lay.addWidget(bb, 0, Qt.AlignRight)
+        self.resize(940, 700)
+        self.fill_list()
+        if entry:
+            self.show_entry(entry)
+        if explain:
+            self.cmd_in.setPlainText(explain)
+            self.do_explain()
+
+    def fill_list(self):
+        q = self.search.text().strip()
+        self.list.blockSignals(True)
+        self.list.clear()
+        if q:
+            for e in cmddict.search(q):
+                self._add_item(e)
+        else:
+            for cat in cmddict.categories():
+                head = QListWidgetItem(f"■ {cat}")
+                head.setFlags(Qt.NoItemFlags)
+                f = head.font()
+                f.setBold(True)
+                head.setFont(f)
+                self.list.addItem(head)
+                for e in cmddict.ENTRIES:
+                    if e.cat == cat:
+                        self._add_item(e)
+        self.list.blockSignals(False)
+        for i in range(self.list.count()):
+            if self.list.item(i).data(Qt.UserRole):
+                self.list.setCurrentRow(i)
+                self.show_current(self.list.item(i))
+                break
+        else:
+            self.view.setHtml("<p>見つかりませんでした。ほかのことばで探すか、「コマンドの意味を調べる」に貼ってみてください。</p>")
+
+    def _add_item(self, e):
+        it = QListWidgetItem(f"  {e.name}　— {e.short}")
+        it.setData(Qt.UserRole, e.name)
+        self.list.addItem(it)
+
+    def show_current(self, item, _prev=None):
+        if item and item.data(Qt.UserRole):
+            e = cmddict.lookup(item.data(Qt.UserRole))
+            if e:
+                self.links = LinkMap()
+                self.view.setHtml(cmddict.entry_html(e, self.links))
+
+    def show_entry(self, name: str):
+        self.tabs.setCurrentIndex(0)
+        self.search.clear()
+        for i in range(self.list.count()):
+            if self.list.item(i).data(Qt.UserRole) == name:
+                self.list.setCurrentRow(i)
+                self.list.scrollToItem(self.list.item(i))
+                return
+
+    def do_explain(self):
+        cmd = self.cmd_in.toPlainText().strip()
+        if not cmd:
+            return
+        self.tabs.setCurrentIndex(1)
+        self.links = LinkMap()
+        self.out.setHtml(cmddict.explain_html(cmd, self.links))
+
+    def ask_explain(self):
+        cmd = self.cmd_in.toPlainText().strip()
+        if cmd:
+            self.ask_ai.emit("このコマンドの意味を、部品ごとに、初心者にもわかるように教えてください。"
+                             f"実行するとどうなるか、気をつけることもお願いします。\n```bash\n{cmd}\n```")
+            self.accept()
+
+    def _try(self, cmd: str):
+        self.try_command.emit(cmd)
+        self.accept()
+
+    def on_link(self, url: QUrl):
+        act = self.links.get(url)
+        if not act:
+            return
+        kind, value = act
+        if kind == "entry":
+            self.show_entry(value)
+        elif kind == "try":
+            self._try(value)
+        elif kind == "explain":
+            self.cmd_in.setPlainText(value)
+            self.do_explain()
+        elif kind == "ask":
+            self.ask_ai.emit(f"「{value}」コマンドについて、初心者にもわかるように教えてください。"
+                             "よく使う場面と、使い方の例、気をつけることをお願いします。")
+            self.accept()
 
 
 # ---------------------------------------------------------------- ニュース
@@ -1158,6 +1370,7 @@ QFrame#newsbox { background: #f3f7fc; border: 1px solid #b9cbe4; border-radius: 
 QFrame#newscard { background: #ffffff; border: 1px solid #d4dbe3; border-radius: 8px; }
 QPushButton#newsitem { background: transparent; border: none; text-align: left; color: #1f4e8c; padding: 2px 4px; }
 QPushButton#newsitem:hover { text-decoration: underline; }
+QLabel#meaning { background: #f4f8fd; border: 1px solid #c5d6ec; border-radius: 6px; padding: 6px; }
 QFrame#madocard { background: #eef6ee; border: 1px solid #a5d6a7; border-radius: 8px; }
 QFrame#codecard { background: #f7f9fb; border: 1px dashed #c9d3de; border-radius: 8px; }
 QPlainTextEdit#cmdedit { background: #1e2530; color: #e8f0f8; border-radius: 6px; padding: 4px; }
@@ -1223,6 +1436,10 @@ class MainWindow(QMainWindow):
         top.addWidget(b)
         b = QPushButton("新しい相談")
         b.clicked.connect(self.new_chat)
+        top.addWidget(b)
+        b = QPushButton("📖 コマンド辞典")
+        b.setToolTip("コマンドの意味を調べます（AIがなくても使えます）")
+        b.clicked.connect(lambda: self.open_dict())
         top.addWidget(b)
         self.health_btn = QPushButton("🩺 健康診断")
         self.health_btn.setToolTip("パソコンの状態をまとめて調べます（調べるだけで、何も変えません）")
@@ -1307,6 +1524,7 @@ class MainWindow(QMainWindow):
         self.receiver = consult.Receiver(self)
         self.receiver.received.connect(self.receive_consult)
         self.receiver.start()
+        CommandCard.dict_opener = self.open_dict
         self.feature_worker = pcfeatures.FeatureWorker(self)
         self.feature_worker.done.connect(self.on_features)
         self.feature_worker.start()
@@ -1339,6 +1557,7 @@ class MainWindow(QMainWindow):
         while self.chat_lay.count() > 1:
             item = self.chat_lay.takeAt(0)
             if item.widget():
+                item.widget().hide()
                 item.widget().deleteLater()
 
     def show_welcome(self):
@@ -1654,6 +1873,22 @@ class MainWindow(QMainWindow):
             lbl.show()
         except RuntimeError:  # 画面を作り直したあと
             self.features_label = None
+
+    # ---- コマンド辞典
+    def open_dict(self, entry: str = "", explain: str = ""):
+        dlg = CommandDictDialog(self, entry=entry, explain=explain)
+        dlg.try_command.connect(self.try_from_dict)
+        dlg.ask_ai.connect(self.send)
+        dlg.exec()
+
+    def try_from_dict(self, cmd: str):
+        if not self.history:
+            self.clear_chat()
+        msg = AssistantMessage(self.settings)
+        msg.send_result.connect(self.send)
+        self.add_widget(msg)
+        msg.finalize("📖 **コマンド辞典から試すコマンド**\n\n「📖 意味」で中身を確かめてから、「▶ 実行」を押してください。\n"
+                     f"```bash\n{cmd}\n```")
 
     # ---- ほかの窓からの相談
     def receive_consult(self, text: str):
