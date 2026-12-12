@@ -1,81 +1,83 @@
 {
-  "updated": "2026-12-07",
+  "updated": "2026-12-12",
   "items": [
     {
       "category": "セキュリティ",
-      "title": "Linuxカーネルに21年前からの欠陥、IPv6の防火壁をすり抜け",
-      "summary": "Linuxの中心部分（カーネル）で、IPv6（新しい形式のインターネット通信）の分割された通信を組み立て直す処理に欠陥が見つかりました（CVE-2026-139281）。ファイアウォール（不要な通信を止める仕組み）の判定がずれ、止めるはずの通信が通ってしまうおそれがあります。修正はカーネルの新しい版にすでに入っており、Red Hatは深刻度を「Critical」、Canonical（Ubuntuの会社）は「Medium」としています。",
-      "beginner_tip": "「ソフトウェアの更新」でカーネルの更新が来たら入れて、そのあと再起動してください。再起動しないと新しいカーネルに切り替わりません。",
-      "url": "https://cybersecuritynews.com/21-year-old-linux-kernel-flaw/",
-      "date": "2026-12-04"
+      "title": "カーネルに2005年からの欠陥2件、一般ユーザーが管理者に",
+      "summary": "Linuxの中心部分（カーネル）の通信処理に、すでに片づけたはずのメモリーを使ってしまう欠陥が2件見つかりました（CVE-2026-143204、CVE-2026-143466、深刻度High）。パソコンにふつうのアカウントでログインできる人が、管理者（root）の権限を乗っ取れるおそれがあり、攻撃の手順も公開されています。12月10日の時点でDebianは修正済みですが、Ubuntuはまだ修正版が出ておらず、Canonical（Ubuntuの会社）の更新待ちです。",
+      "beginner_tip": "外から直接ねらわれる種類ではありませんが、修正版が出たらすぐ入れられるよう、「ソフトウェアの更新」をこまめに確かめてください。カーネルの更新を入れたら、必ず再起動しましょう。",
+      "url": "https://hol.org/blog/cve-2026-143204-linux-kernel-use-after-rebirth",
+      "date": "2026-12-11"
+    },
+    {
+      "category": "セキュリティ",
+      "title": "カーネルのTCPに欠陥、ほかの人の通信を横取りされるおそれ",
+      "summary": "インターネット通信のしくみ（TCP）を扱うカーネルの部分に、2017年から気づかれていなかった欠陥が見つかりました（CVE-2026-143532、深刻度High・7.8）。同じパソコンで動くプログラムが、ほかのユーザーのサービス宛ての通信を横取りできるおそれがあります。カーネルの修正版（7.3.8、6.12.121 など）にはすでに直しが入っています。",
+      "beginner_tip": "Ubuntuにも、確認が済みしだい「ソフトウェアの更新」で届きます。届いたら入れて再起動してください。",
+      "url": "https://socprime.com/blog/cve-2026-143532-high-severity-linux-kernel-vulnerability-enables-tcp-port-hijacking/",
+      "date": "2026-12-09"
     },
     {
       "category": "Ubuntu",
-      "title": "Snapストアに似たアプリが大量に再登録",
-      "summary": "Ubuntuのアプリ置き場「Snapストア」に、11月に400本以上のアプリをまとめて登録して消えた作者と同じとみられるアプリが、8つの新しい名前で100本以上登録されました。アプリ自体は動くものの、数が多いため検索で本来のアプリが見つけにくくなっていると報じられています。",
-      "beginner_tip": "アプリを入れるときは、名前だけでなく「発行者（パブリッシャー）」も見て、公式のものか確かめてから入れましょう。",
-      "url": "https://www.omgubuntu.co.uk/2026/12/snap-slop-uploads-part-ii",
-      "date": "2026-12-03"
-    },
-    {
-      "category": "Ubuntu",
-      "title": "Ubuntu 27.04の最初の試験版スナップショット公開",
-      "summary": "来年4月に出るUbuntu 27.04（愛称 Tenacious T-Rex）の、開発途中の試験版「月例スナップショット1」が11月29日に公開されました。中身はまだほとんど変わっておらず、GNOME 51とLinux 7.3のままです。次のスナップショットは12月17日、正式版は2027年4月22日の予定です。",
-      "beginner_tip": "これはテストをする人向けで、起動しなくなることもあります。ふだん使うパソコンには入れないでください。",
-      "url": "https://www.omgubuntu.co.uk/2026/11/ubuntu-2704-monthly-snapshot-1-released",
-      "date": "2026-11-29"
-    },
-    {
-      "category": "その他",
-      "title": "フォートナイトがLinuxで遊べるように（ベータ版）",
-      "summary": "人気ゲーム「フォートナイト」が、Linuxでベータ版（試験版）として遊べるようになりました。Windows用のゲームを動かす仕組み「Proton」を使い、不正防止ソフト「Easy Anti-Cheat v2」に対応しています。Ubuntu 26.04 LTS以降で動くとされ、Epic Games Launcherから入れます。",
-      "beginner_tip": "BIOS（パソコンの基本設定画面）でSecure Boot・TPM 2.0・IOMMUを有効にし、いくつかのコマンドで設定する必要があります。自信がなければ、手順をたずね窓に聞きながら進めましょう。",
-      "url": "https://www.omgubuntu.co.uk/2026/12/fortnite-for-linux-is-now-in-beta",
-      "date": "2026-12-02"
-    },
-    {
-      "category": "カーネル",
-      "title": "カーネル5.10と5.15のサポートが終了",
-      "summary": "長く使われてきたLinuxカーネル5.10と5.15の長期サポートが終わり、5.10.276と5.15.227が最後の版になりました。今後は修正が出ないため、カーネル6.1以降への移行がすすめられています。次の長期サポート版は7.3になる見込みです。",
-      "beginner_tip": "最近のUbuntu（24.04や26.04）はもっと新しいカーネルを使っているので、ふつうは何もしなくて大丈夫です。",
-      "url": "https://phoronix.com/news/Linux-5.10-5.15-LTS-EOL",
-      "date": "2026-12-01"
-    },
-    {
-      "category": "カーネル",
-      "title": "カーネル7.3.8など5つの修正版が同時公開",
-      "summary": "Linuxカーネルの修正版として、7.3.8・6.18.67・6.12.121・6.6.164・6.1.194の5つが一度に出ました。セキュリティ（安全）に関わる修正も多く含まれています。開発中の次の版は7.4-rc5まで進んでいます。",
-      "beginner_tip": "Ubuntuでは、これらの修正は確認が済んだあと「ソフトウェアの更新」で届きます。",
-      "url": "https://www.linuxcompatible.org/story/linux-kernel-738-61867-612121-66164-and-61194-released-in-single-december-batch",
-      "date": "2026-12-06"
-    },
-    {
-      "category": "デスクトップ",
-      "title": "KDE Plasma 6.8.4公開、画面まわりの不具合を修正",
-      "summary": "デスクトップ環境（画面の見た目と操作の仕組み）のひとつ、KDE Plasmaの修正版6.8.4が出ました。スリープからの画面復帰、HDR（明るさの幅を広げる表示）を切ったあとの明るさ、アプリストア「Discover」の落ちる不具合などが直っています。次の6.8.5は2027年1月5日の予定です。",
-      "url": "https://linuxiac.com/?p=224108",
-      "date": "2026-12-01"
-    },
-    {
-      "category": "デスクトップ",
-      "title": "COSMICデスクトップ1.12、テーマをまとめて切り替え",
-      "summary": "Pop!_OSで使われているデスクトップ環境COSMICの1.12が出ました。色や壁紙などをまとめて切り替えられる「Constellations」というテーマのセットが加わりました。ファイルを別のドライブへ移すとき、途中で切れないよう守る仕組みも入りました。",
-      "url": "https://linuxiac.com/?p=224144",
-      "date": "2026-12-01"
-    },
-    {
-      "category": "ディストリ",
-      "title": "Alpine Linux 3.25公開、カーネル7.3を採用",
-      "summary": "小さく軽いことで、サーバーやコンテナ（アプリを閉じこめて動かす仕組み）でよく使われるAlpine Linuxの3.25が出ました。カーネルは7.3になり、GNOME 51やKDE Plasma 6.8なども新しくなっています。",
-      "url": "https://phoronix.com/news/Alpine-Linux-3.25",
-      "date": "2026-12-03"
+      "title": "Ubuntu 26.04から26.10への更新がやっと可能に",
+      "summary": "Ubuntu 26.04 LTSから26.10へ、新しい版にのりかえる道が正式に開かれました。起動のしくみの設定によっては危ない場合があり、それを見分けて止める作業のため遅れていました。「ソフトウェアとアップデート」で新しい版の知らせを「すべての新バージョン」にすると、案内が出ます。",
+      "beginner_tip": "26.04はLTS（長期サポート版）なので、急いで26.10にする必要はありません。のりかえる場合は、先に大切なファイルのバックアップを取りましょう。",
+      "url": "https://ubuntuhandbook.org/index.php/2026/12/ubuntu-26-04-to-26-10-upgrade-channel-is-finally-open/",
+      "date": "2026-12-10"
     },
     {
       "category": "ソフト",
-      "title": "通信を調べるソフトWireshark 5.0が登場",
-      "summary": "ネットワークに流れる通信を記録して調べるソフト「Wireshark」の5.0が出ました。どのアプリがその通信を出したかを記録できるようになり、色の見分けにくい人向けのテーマや、小さい画面で使いやすい設定画面も加わりました。",
-      "url": "https://www.wireshark.org/news/20261202.html",
-      "date": "2026-12-02"
+      "title": "Firefox 162公開、ウィンドウ位置の復元など",
+      "summary": "ウェブブラウザーFirefoxの162が出ました。GNOME 51以降では、前回の窓の位置がそのまま戻るようになりました。キーボードでページのアドレスをコピーすると、追跡用の余分な部分が取り除かれます。13年前から要望のあった「最大化して起動する」オプションも加わりました。",
+      "beginner_tip": "UbuntuのFirefoxはSnapで入っているので、ふつうは自動で新しい版になります。",
+      "url": "https://www.omgubuntu.co.uk/2026/12/firefox-162-released",
+      "date": "2026-12-08"
+    },
+    {
+      "category": "ディストリ",
+      "title": "Linux Mint 27、クリスマス前の正式版をめざす",
+      "summary": "Windowsから来た人に人気のLinux Mintは、次の版「27（愛称 Adrien）」のベータ版（試験版）を11月27日に出しています。12月の月例ニュースでは、約250件の不具合報告を確かめているところで、正式版はクリスマス前に出したいと書かれています。",
+      "beginner_tip": "ベータ版はテスト用です。ふだん使うパソコンには、正式版が出てから入れましょう。",
+      "url": "https://blog.linuxmint.com/?p=5126",
+      "date": "2026-12-11"
+    },
+    {
+      "category": "Ubuntu",
+      "title": "Ubuntu、初回設定画面を独自に作り直し中",
+      "summary": "Ubuntuを入れたあと最初に出る設定画面（いまはGNOMEのもの）を、Canonicalが独自の新しい画面に置きかえる準備をしています。いまどの段階かがわかる表示や、新しい版の見どころをその場で見られる機能が案に入っています。まだ作りはじめの段階で、どの版から入るかは決まっていません。",
+      "url": "https://www.omgubuntu.co.uk/2026/12/ubuntu-redesigned-welcome-screen",
+      "date": "2026-12-10"
+    },
+    {
+      "category": "カーネル",
+      "title": "カーネル7.4-rc6公開、正式版は12月20日の見込み",
+      "summary": "次のLinuxカーネル7.4の6番目の試験版（rc6）が12月6日に出ました。画面・無線・Bluetooth・音などの部品を動かすプログラム（ドライバー）の修正が中心です。大きな問題がなければ、正式版は12月20日に出る見込みです。",
+      "beginner_tip": "試験版は試す人向けです。Ubuntuでは、新しいカーネルは次の版のUbuntuなどを通じて届きます。",
+      "url": "https://ostechnix.com/linux-kernel-7-4-rc6-released/",
+      "date": "2026-12-08"
+    },
+    {
+      "category": "デスクトップ",
+      "title": "KDEのアプリ集「KDE Gear 26.12」公開",
+      "summary": "KDEのアプリをまとめた「KDE Gear」の26.12が出ました。ファイル管理ソフトDolphinに、フォルダーを横に並べて見る表示や、タブを固定する機能が加わりました。音楽プレーヤーElisaは曲と曲のあいだが途切れずに再生できるようになり、動画編集のKdenliveも改良されています。",
+      "url": "https://www.phoronix.com/news/KDE-Gear-26.12",
+      "date": "2026-12-10"
+    },
+    {
+      "category": "その他",
+      "title": "古いQualcomm製Wi-Fiが切れる問題、1行で修正",
+      "summary": "Linuxを作ったリーナス・トーバルズさんが、自分の古いノートパソコンでWi-Fiが通じなくなる原因を見つけ、1行の修正をしました。Qualcomm Atheros製のWi-Fi部品（ath10kドライバー）で、部品の中のプログラムが再起動したあと、パソコンを再起動するまで通信できなくなる問題です。修正はカーネル7.4に入ります。",
+      "beginner_tip": "古いノートパソコンでWi-Fiがときどき切れて戻らないときは、この問題かもしれません。たずね窓に「Wi-Fiの部品を調べたい」と相談してみてください。",
+      "url": "https://www.phoronix.com/news/Ath10k-One-Line-Torvalds-Fix",
+      "date": "2026-12-07"
+    },
+    {
+      "category": "その他",
+      "title": "ゲーミングマウスの設定ソフトOpenMouseがLinux対応",
+      "summary": "ゲーミングマウスの感度（DPI）・ボタンの割り当て・光り方などを設定できる無料ソフト「OpenMouse」が、Linuxでも使えるようになりました。Logitech・Razer・SteelSeries・Corsairなど43社・276機種のマウスに対応し、Ubuntu 22.04以降などで動きます。",
+      "beginner_tip": "Windowsでメーカーのソフトを使って設定していた人は、まず openmouse.app で自分のマウスが対応しているか確かめましょう。",
+      "url": "https://linuxiac.com/openmouse-gaming-mouse-configurator-now-supports-linux/",
+      "date": "2026-12-11"
     }
   ]
 }
