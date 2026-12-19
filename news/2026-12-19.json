@@ -1,0 +1,82 @@
+{
+  "updated": "2026-12-19",
+  "items": [
+    {
+      "category": "セキュリティ",
+      "title": "curlの欠陥12件を修正、Ubuntuで更新が配信",
+      "summary": "curl（インターネットからファイルを取ってくる基本の道具で、多くのソフトが内部で使っています）に12件の欠陥が見つかり、12月18日にUbuntu向けの修正版が出ました。悪意のあるサーバーに接続したときにソフトが落ちたり、条件によってはパスワードなどが漏れたりするおそれがあるものです。26.10・26.04 LTS・24.04 LTS・22.04 LTSなどが対象です。",
+      "beginner_tip": "『ソフトウェアの更新』を開いて、出てきた更新をすべて入れれば大丈夫です。",
+      "url": "https://ubuntu.com/security/notices/USN-9886-1",
+      "date": "2026-12-18"
+    },
+    {
+      "category": "セキュリティ",
+      "title": "動画・音楽の部品GStreamerに欠陥、修正版が公開",
+      "summary": "GStreamer（動画や音楽を再生するソフトの多くが使っている部品）に、細工されたデータを受け取るとソフトが落ちてしまう欠陥がありました。12月17日にUbuntu 26.04 LTS・24.04 LTS・22.04 LTS向けの修正版が出ています。",
+      "beginner_tip": "ふだんどおり『ソフトウェアの更新』で更新すれば直ります。",
+      "url": "https://ubuntu.com/security/notices/USN-9878-1",
+      "date": "2026-12-17"
+    },
+    {
+      "category": "ソフト",
+      "title": "Firefox 162.0.1公開、重要度「高」の脆弱性を修正",
+      "summary": "Firefox 162の小さな更新版162.0.1が12月15日（米国時間）に出ました。画面共有のときにすべてのタブが候補に並んでしまう問題などが直り、重要度「High」（4段階で上から2番目）の脆弱性（悪用されるおそれのある欠陥）1件も修正されています。",
+      "beginner_tip": "UbuntuのFirefoxは自動で更新されます。Firefoxを一度閉じて開き直すと新しい版になります。",
+      "url": "https://forest.watch.impress.co.jp/docs/news/2165125.html",
+      "date": "2026-12-16"
+    },
+    {
+      "category": "ディストリ",
+      "title": "Linux Mint 27「Adrien」が正式公開",
+      "summary": "Windowsから来た人に人気のLinux Mintの新しい版27が12月18日に出ました。土台がUbuntu 26.04 LTSになり、Cinnamon 6.8という画面の仕組みでWayland（新しい画面表示の方式）に本格対応しています。カレンダーや端末などの新しいアプリも加わり、2031年まで保守される予定です。",
+      "beginner_tip": "Mint 22.3を使っている人は、あわてずに公式サイトの更新手順の案内を確かめてから更新しましょう。",
+      "url": "https://www.phoronix.com/news/Linux-Mint-27-Released",
+      "date": "2026-12-18"
+    },
+    {
+      "category": "Ubuntu",
+      "title": "次のUbuntu 27.04、試験版Snapshot 2が登場",
+      "summary": "来年4月に出るUbuntu 27.04の、月ごとの試験版「Snapshot 2」が12月17日に公開されました。正式版は2027年4月22日の予定で、その前に2月末の機能凍結（新機能の受け付け終了）や4月はじめのベータ版が予定されています。",
+      "beginner_tip": "試験版は不具合が残っているので、ふだん使うパソコンには入れないでください。",
+      "url": "https://www.phoronix.com/news/Ubuntu-27.04-Snapshot-2",
+      "date": "2026-12-17"
+    },
+    {
+      "category": "Ubuntu",
+      "title": "Ubuntu StudioとEdubuntu、新しい参加者を募集",
+      "summary": "音楽・映像制作向けのUbuntu Studioと、教育向けのEdubuntu（どちらもUbuntuの派生版）で、中心となるメンバーの入れかわりがあり、手伝ってくれる人を募っています。gihyo.jpのUbuntu Weekly Topicsで紹介されました。",
+      "url": "https://gihyo.jp/admin/clip/01/ubuntu-topics/202612/18",
+      "date": "2026-12-18"
+    },
+    {
+      "category": "カーネル",
+      "title": "Linux 7.4正式版、この週末に公開の予定",
+      "summary": "カーネル（Linuxの中心部分）の新しい版7.4が、この週末に公開される予定です。AMDの内蔵グラフィックスを持つパソコンでの性能向上や、AMDのグラフィックスでHDMI 2.1が最初から使えるようになることなどが入ります。",
+      "beginner_tip": "Ubuntuにはすぐには届きません。ふだんの更新を続けていれば、自分で入れる必要はありません。",
+      "url": "https://www.phoronix.com/news/Linux-7.4-Feature-Reminder",
+      "date": "2026-12-16"
+    },
+    {
+      "category": "ソフト",
+      "title": "VirtualBoxの開発に先行き不安、元開発者が後継版を検討",
+      "summary": "仮想マシン（パソコンの中に別のパソコンを作るソフト）として有名なVirtualBoxで、主な開発者がOracleを離れ、開発がほとんど止まっていると報じられました。元開発者たちは名前を変えて開発を続ける「フォーク（分かれた版）」を検討しています。Oracleからの正式な発表はまだありません。",
+      "url": "https://www.phoronix.com/news/VirtualBox-Fork-Likely",
+      "date": "2026-12-17"
+    },
+    {
+      "category": "ディストリ",
+      "title": "Debian 14「Forky」、凍結の日程が決まる",
+      "summary": "Debianの次の版14で、開発を段階的に締め切る「凍結」の最初の日程が示されました。3月15日・4月15日・5月15日と段階を踏み、正式版は2027年の後半に出る見込みです。",
+      "url": "https://www.phoronix.com/news/Debian-14-Freeze-Dates",
+      "date": "2026-12-15"
+    },
+    {
+      "category": "その他",
+      "title": "2026年に出たLinux対応の高評価ゲームまとめ",
+      "summary": "GamingOnLinuxが、2026年に出たLinuxでそのまま動く（ネイティブ対応の）ゲームのうち、Steamで評価の高いものをまとめました。ValheimやFields of Mistria、shapez 2などが並んでいます。",
+      "beginner_tip": "Steamを入れれば、Linuxでもこうしたゲームを遊べます。",
+      "url": "https://gamingonlinux.com/2026/12/heres-some-of-the-most-highly-rated-native-linux-games-released-in-2026",
+      "date": "2026-12-16"
+    }
+  ]
+}

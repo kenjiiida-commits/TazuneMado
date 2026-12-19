@@ -1,83 +1,82 @@
 {
-  "updated": "2026-12-12",
+  "updated": "2026-12-19",
   "items": [
     {
       "category": "セキュリティ",
-      "title": "カーネルに2005年からの欠陥2件、一般ユーザーが管理者に",
-      "summary": "Linuxの中心部分（カーネル）の通信処理に、すでに片づけたはずのメモリーを使ってしまう欠陥が2件見つかりました（CVE-2026-143204、CVE-2026-143466、深刻度High）。パソコンにふつうのアカウントでログインできる人が、管理者（root）の権限を乗っ取れるおそれがあり、攻撃の手順も公開されています。12月10日の時点でDebianは修正済みですが、Ubuntuはまだ修正版が出ておらず、Canonical（Ubuntuの会社）の更新待ちです。",
-      "beginner_tip": "外から直接ねらわれる種類ではありませんが、修正版が出たらすぐ入れられるよう、「ソフトウェアの更新」をこまめに確かめてください。カーネルの更新を入れたら、必ず再起動しましょう。",
-      "url": "https://hol.org/blog/cve-2026-143204-linux-kernel-use-after-rebirth",
-      "date": "2026-12-11"
+      "title": "curlの欠陥12件を修正、Ubuntuで更新が配信",
+      "summary": "curl（インターネットからファイルを取ってくる基本の道具で、多くのソフトが内部で使っています）に12件の欠陥が見つかり、12月18日にUbuntu向けの修正版が出ました。悪意のあるサーバーに接続したときにソフトが落ちたり、条件によってはパスワードなどが漏れたりするおそれがあるものです。26.10・26.04 LTS・24.04 LTS・22.04 LTSなどが対象です。",
+      "beginner_tip": "『ソフトウェアの更新』を開いて、出てきた更新をすべて入れれば大丈夫です。",
+      "url": "https://ubuntu.com/security/notices/USN-9886-1",
+      "date": "2026-12-18"
     },
     {
       "category": "セキュリティ",
-      "title": "カーネルのTCPに欠陥、ほかの人の通信を横取りされるおそれ",
-      "summary": "インターネット通信のしくみ（TCP）を扱うカーネルの部分に、2017年から気づかれていなかった欠陥が見つかりました（CVE-2026-143532、深刻度High・7.8）。同じパソコンで動くプログラムが、ほかのユーザーのサービス宛ての通信を横取りできるおそれがあります。カーネルの修正版（7.3.8、6.12.121 など）にはすでに直しが入っています。",
-      "beginner_tip": "Ubuntuにも、確認が済みしだい「ソフトウェアの更新」で届きます。届いたら入れて再起動してください。",
-      "url": "https://socprime.com/blog/cve-2026-143532-high-severity-linux-kernel-vulnerability-enables-tcp-port-hijacking/",
-      "date": "2026-12-09"
-    },
-    {
-      "category": "Ubuntu",
-      "title": "Ubuntu 26.04から26.10への更新がやっと可能に",
-      "summary": "Ubuntu 26.04 LTSから26.10へ、新しい版にのりかえる道が正式に開かれました。起動のしくみの設定によっては危ない場合があり、それを見分けて止める作業のため遅れていました。「ソフトウェアとアップデート」で新しい版の知らせを「すべての新バージョン」にすると、案内が出ます。",
-      "beginner_tip": "26.04はLTS（長期サポート版）なので、急いで26.10にする必要はありません。のりかえる場合は、先に大切なファイルのバックアップを取りましょう。",
-      "url": "https://ubuntuhandbook.org/index.php/2026/12/ubuntu-26-04-to-26-10-upgrade-channel-is-finally-open/",
-      "date": "2026-12-10"
+      "title": "動画・音楽の部品GStreamerに欠陥、修正版が公開",
+      "summary": "GStreamer（動画や音楽を再生するソフトの多くが使っている部品）に、細工されたデータを受け取るとソフトが落ちてしまう欠陥がありました。12月17日にUbuntu 26.04 LTS・24.04 LTS・22.04 LTS向けの修正版が出ています。",
+      "beginner_tip": "ふだんどおり『ソフトウェアの更新』で更新すれば直ります。",
+      "url": "https://ubuntu.com/security/notices/USN-9878-1",
+      "date": "2026-12-17"
     },
     {
       "category": "ソフト",
-      "title": "Firefox 162公開、ウィンドウ位置の復元など",
-      "summary": "ウェブブラウザーFirefoxの162が出ました。GNOME 51以降では、前回の窓の位置がそのまま戻るようになりました。キーボードでページのアドレスをコピーすると、追跡用の余分な部分が取り除かれます。13年前から要望のあった「最大化して起動する」オプションも加わりました。",
-      "beginner_tip": "UbuntuのFirefoxはSnapで入っているので、ふつうは自動で新しい版になります。",
-      "url": "https://www.omgubuntu.co.uk/2026/12/firefox-162-released",
-      "date": "2026-12-08"
+      "title": "Firefox 162.0.1公開、重要度「高」の脆弱性を修正",
+      "summary": "Firefox 162の小さな更新版162.0.1が12月15日（米国時間）に出ました。画面共有のときにすべてのタブが候補に並んでしまう問題などが直り、重要度「High」（4段階で上から2番目）の脆弱性（悪用されるおそれのある欠陥）1件も修正されています。",
+      "beginner_tip": "UbuntuのFirefoxは自動で更新されます。Firefoxを一度閉じて開き直すと新しい版になります。",
+      "url": "https://forest.watch.impress.co.jp/docs/news/2165125.html",
+      "date": "2026-12-16"
     },
     {
       "category": "ディストリ",
-      "title": "Linux Mint 27、クリスマス前の正式版をめざす",
-      "summary": "Windowsから来た人に人気のLinux Mintは、次の版「27（愛称 Adrien）」のベータ版（試験版）を11月27日に出しています。12月の月例ニュースでは、約250件の不具合報告を確かめているところで、正式版はクリスマス前に出したいと書かれています。",
-      "beginner_tip": "ベータ版はテスト用です。ふだん使うパソコンには、正式版が出てから入れましょう。",
-      "url": "https://blog.linuxmint.com/?p=5126",
-      "date": "2026-12-11"
+      "title": "Linux Mint 27「Adrien」が正式公開",
+      "summary": "Windowsから来た人に人気のLinux Mintの新しい版27が12月18日に出ました。土台がUbuntu 26.04 LTSになり、Cinnamon 6.8という画面の仕組みでWayland（新しい画面表示の方式）に本格対応しています。カレンダーや端末などの新しいアプリも加わり、2031年まで保守される予定です。",
+      "beginner_tip": "Mint 22.3を使っている人は、あわてずに公式サイトの更新手順の案内を確かめてから更新しましょう。",
+      "url": "https://www.phoronix.com/news/Linux-Mint-27-Released",
+      "date": "2026-12-18"
     },
     {
       "category": "Ubuntu",
-      "title": "Ubuntu、初回設定画面を独自に作り直し中",
-      "summary": "Ubuntuを入れたあと最初に出る設定画面（いまはGNOMEのもの）を、Canonicalが独自の新しい画面に置きかえる準備をしています。いまどの段階かがわかる表示や、新しい版の見どころをその場で見られる機能が案に入っています。まだ作りはじめの段階で、どの版から入るかは決まっていません。",
-      "url": "https://www.omgubuntu.co.uk/2026/12/ubuntu-redesigned-welcome-screen",
-      "date": "2026-12-10"
+      "title": "次のUbuntu 27.04、試験版Snapshot 2が登場",
+      "summary": "来年4月に出るUbuntu 27.04の、月ごとの試験版「Snapshot 2」が12月17日に公開されました。正式版は2027年4月22日の予定で、その前に2月末の機能凍結（新機能の受け付け終了）や4月はじめのベータ版が予定されています。",
+      "beginner_tip": "試験版は不具合が残っているので、ふだん使うパソコンには入れないでください。",
+      "url": "https://www.phoronix.com/news/Ubuntu-27.04-Snapshot-2",
+      "date": "2026-12-17"
+    },
+    {
+      "category": "Ubuntu",
+      "title": "Ubuntu StudioとEdubuntu、新しい参加者を募集",
+      "summary": "音楽・映像制作向けのUbuntu Studioと、教育向けのEdubuntu（どちらもUbuntuの派生版）で、中心となるメンバーの入れかわりがあり、手伝ってくれる人を募っています。gihyo.jpのUbuntu Weekly Topicsで紹介されました。",
+      "url": "https://gihyo.jp/admin/clip/01/ubuntu-topics/202612/18",
+      "date": "2026-12-18"
     },
     {
       "category": "カーネル",
-      "title": "カーネル7.4-rc6公開、正式版は12月20日の見込み",
-      "summary": "次のLinuxカーネル7.4の6番目の試験版（rc6）が12月6日に出ました。画面・無線・Bluetooth・音などの部品を動かすプログラム（ドライバー）の修正が中心です。大きな問題がなければ、正式版は12月20日に出る見込みです。",
-      "beginner_tip": "試験版は試す人向けです。Ubuntuでは、新しいカーネルは次の版のUbuntuなどを通じて届きます。",
-      "url": "https://ostechnix.com/linux-kernel-7-4-rc6-released/",
-      "date": "2026-12-08"
+      "title": "Linux 7.4正式版、この週末に公開の予定",
+      "summary": "カーネル（Linuxの中心部分）の新しい版7.4が、この週末に公開される予定です。AMDの内蔵グラフィックスを持つパソコンでの性能向上や、AMDのグラフィックスでHDMI 2.1が最初から使えるようになることなどが入ります。",
+      "beginner_tip": "Ubuntuにはすぐには届きません。ふだんの更新を続けていれば、自分で入れる必要はありません。",
+      "url": "https://www.phoronix.com/news/Linux-7.4-Feature-Reminder",
+      "date": "2026-12-16"
     },
     {
-      "category": "デスクトップ",
-      "title": "KDEのアプリ集「KDE Gear 26.12」公開",
-      "summary": "KDEのアプリをまとめた「KDE Gear」の26.12が出ました。ファイル管理ソフトDolphinに、フォルダーを横に並べて見る表示や、タブを固定する機能が加わりました。音楽プレーヤーElisaは曲と曲のあいだが途切れずに再生できるようになり、動画編集のKdenliveも改良されています。",
-      "url": "https://www.phoronix.com/news/KDE-Gear-26.12",
-      "date": "2026-12-10"
+      "category": "ソフト",
+      "title": "VirtualBoxの開発に先行き不安、元開発者が後継版を検討",
+      "summary": "仮想マシン（パソコンの中に別のパソコンを作るソフト）として有名なVirtualBoxで、主な開発者がOracleを離れ、開発がほとんど止まっていると報じられました。元開発者たちは名前を変えて開発を続ける「フォーク（分かれた版）」を検討しています。Oracleからの正式な発表はまだありません。",
+      "url": "https://www.phoronix.com/news/VirtualBox-Fork-Likely",
+      "date": "2026-12-17"
+    },
+    {
+      "category": "ディストリ",
+      "title": "Debian 14「Forky」、凍結の日程が決まる",
+      "summary": "Debianの次の版14で、開発を段階的に締め切る「凍結」の最初の日程が示されました。3月15日・4月15日・5月15日と段階を踏み、正式版は2027年の後半に出る見込みです。",
+      "url": "https://www.phoronix.com/news/Debian-14-Freeze-Dates",
+      "date": "2026-12-15"
     },
     {
       "category": "その他",
-      "title": "古いQualcomm製Wi-Fiが切れる問題、1行で修正",
-      "summary": "Linuxを作ったリーナス・トーバルズさんが、自分の古いノートパソコンでWi-Fiが通じなくなる原因を見つけ、1行の修正をしました。Qualcomm Atheros製のWi-Fi部品（ath10kドライバー）で、部品の中のプログラムが再起動したあと、パソコンを再起動するまで通信できなくなる問題です。修正はカーネル7.4に入ります。",
-      "beginner_tip": "古いノートパソコンでWi-Fiがときどき切れて戻らないときは、この問題かもしれません。たずね窓に「Wi-Fiの部品を調べたい」と相談してみてください。",
-      "url": "https://www.phoronix.com/news/Ath10k-One-Line-Torvalds-Fix",
-      "date": "2026-12-07"
-    },
-    {
-      "category": "その他",
-      "title": "ゲーミングマウスの設定ソフトOpenMouseがLinux対応",
-      "summary": "ゲーミングマウスの感度（DPI）・ボタンの割り当て・光り方などを設定できる無料ソフト「OpenMouse」が、Linuxでも使えるようになりました。Logitech・Razer・SteelSeries・Corsairなど43社・276機種のマウスに対応し、Ubuntu 22.04以降などで動きます。",
-      "beginner_tip": "Windowsでメーカーのソフトを使って設定していた人は、まず openmouse.app で自分のマウスが対応しているか確かめましょう。",
-      "url": "https://linuxiac.com/openmouse-gaming-mouse-configurator-now-supports-linux/",
-      "date": "2026-12-11"
+      "title": "2026年に出たLinux対応の高評価ゲームまとめ",
+      "summary": "GamingOnLinuxが、2026年に出たLinuxでそのまま動く（ネイティブ対応の）ゲームのうち、Steamで評価の高いものをまとめました。ValheimやFields of Mistria、shapez 2などが並んでいます。",
+      "beginner_tip": "Steamを入れれば、Linuxでもこうしたゲームを遊べます。",
+      "url": "https://gamingonlinux.com/2026/12/heres-some-of-the-most-highly-rated-native-linux-games-released-in-2026",
+      "date": "2026-12-16"
     }
   ]
 }
